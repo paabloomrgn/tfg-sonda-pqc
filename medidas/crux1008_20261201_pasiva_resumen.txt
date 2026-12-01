@@ -1,0 +1,38 @@
+Tabla de grupos: 90 grupos de grupos_pqc.csv
+Leyendo /home/xafexpro2020/tfg/trazas/reales/crux1008_20261201.pcap
+Filtro de puertos: en el codigo de la sonda
+Tipo de enlace: EN10MB
+
+--- Resumen -------------------------------------------
+  Paquetes procesados .......... 26987
+    con etiqueta VLAN .......... 0
+    truncados / malformados .... 0
+    no IP ...................... 0   (ARP: 0)
+    IPv4 ....................... 26987
+    IPv6 ....................... 0
+      fragmentos descartados ... 0
+      TCP ...................... 26987
+      UDP ...................... 0
+      otros protocolos ......... 0
+  TCP puertos 443
+    segmentos .................. 26987
+      con datos ................ 6890  (7529593 bytes)
+      inicio de registro TLS ... 2850
+    TCP malformados ............ 0
+  Reensamblado
+    flujos ..................... 2013  (cerrados por FIN/RST: 2008)
+    segmentos desordenados ..... 19
+    retransmisiones ............ 86
+    registros TLS completos .... 3930
+  Clasificacion (2012 conexiones TLS, 918 servidores)
+    conexiones   segura 814 | insegura 0 | rechazada 1196 | incompleta 0 | sin respuesta 2
+    clientes     inseguro 0 | potencialmente inseguro 0 | seguro 2012
+    servidores   inseguro 1196 | indeterminado 2 | soporta PQ 814 | fuerza PQ 0  (por conexion)
+    sin ServerHello: Alert 1104 | cierre 92
+-------------------------------------------------------
+  Rendimiento (filtro en el codigo)
+    paquetes en la sonda ....... 26987
+    tiempo / CPU ............... 0.037 s / 0.037 s
+    velocidad .................. 722103 paquetes/s
+-------------------------------------------------------
+RENDIMIENTO filtro=codigo puertos=443 paquetes=26987 tiempo_s=0.037373 cpu_s=0.037373 recibidos=0 descartados=0

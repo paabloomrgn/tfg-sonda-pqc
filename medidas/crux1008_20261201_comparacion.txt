@@ -1,0 +1,18 @@
+Dominios: 1008   pruebas (dominio x grupo): 2016
+Coinciden: 2016/2016 (100.0 %)
+
+Roberto \ sonda       Supported  Not supported  Sin respuesta       No vista
+Supported                   814              0              0              0
+Not supported                 0           1196              0              0
+Error                         0              0              2              4
+
+Por que falla cada 'Not supported' (segun la sonda pasiva):
+    914  Alert handshake_failure
+    154  Alert protocol_version
+     58  cierre rst
+     36  Alert close_notify
+     34  cierre fin
+
+Dominios con algun grupo PQ (segun Roberto): 695/1008 (68.9 %)
+
+Discrepancias guardadas en /home/xafexpro2020/tfg/medidas/crux1008_20261201_discrepancias.csv
