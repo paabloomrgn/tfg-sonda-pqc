@@ -24,6 +24,9 @@ Genera:
                                   con una retransmision
     rendimiento.pcap              muchas conexiones mezcladas, para medir
                                   la velocidad de la sonda frente a Scapy
+    casos_starttls.pcap           SMTP, IMAP, POP3, FTP y PostgreSQL que pasan
+                                  a TLS con STARTTLS, uno rechazado y uno que
+                                  se queda en claro
 """
 import os
 import random
@@ -307,6 +310,74 @@ def traza_casos_puertos():
     return poner_tiempos(pk)
 
 
+# ------------------------------------------------------------ STARTTLS
+# (puerto, dialogo en claro, grupo que elige el servidor o None si no hay TLS)
+# El dialogo es una lista de (del_cliente, bytes) en orden.
+CASOS_STARTTLS = [
+    (587, "smtp-pq", [(False, b"220 smtp.ejemplo.es ESMTP\r\n"),
+                      (True, b"EHLO cliente.es\r\n"),
+                      (False, b"250-smtp.ejemplo.es\r\n250-SIZE 35882577\r\n250-STARTTLS\r\n250 SMTPUTF8\r\n"),
+                      (True, b"STARTTLS\r\n"),
+                      (False, b"220 2.0.0 Ready to start TLS\r\n")], X25519MLKEM768),
+    (25, "smtp-clasico", [(False, b"220-mx.ejemplo.es ESMTP\r\n220 sin spam\r\n"),
+                          (True, b"EHLO cliente.es\r\n"),
+                          (False, b"250-mx.ejemplo.es\r\n250 STARTTLS\r\n"),
+                          (True, b"starttls\r\n"),
+                          (False, b"220 Go ahead\r\n")], X25519),
+    (143, "imap", [(False, b"* OK [CAPABILITY IMAP4rev1 STARTTLS] listo\r\n"),
+                   (True, b"a1 CAPABILITY\r\n"),
+                   (False, b"* CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED\r\na1 OK hecho\r\n"),
+                   (True, b"a2 STARTTLS\r\n"),
+                   (False, b"a2 OK Begin TLS negotiation now\r\n")], X25519MLKEM768),
+    (110, "pop3", [(False, b"+OK POP3 listo\r\n"),
+                   (True, b"CAPA\r\n"),
+                   (False, b"+OK lista\r\nUSER\r\nSTLS\r\n.\r\n"),
+                   (True, b"STLS\r\n"),
+                   (False, b"+OK Begin TLS\r\n")], X25519),
+    (21, "ftp", [(False, b"220 FTP listo\r\n"),
+                 (True, b"AUTH TLS\r\n"),
+                 (False, b"234 AUTH TLS ok\r\n")], X25519MLKEM768),
+    (5432, "postgresql", [(True, bytes.fromhex("0000000804d2162f")),
+                          (False, b"S")], X25519MLKEM768),
+    (25, "smtp-rechaza", [(False, b"220 mx2.ejemplo.es ESMTP\r\n"),
+                          (True, b"EHLO cliente.es\r\n"),
+                          (False, b"250-mx2.ejemplo.es\r\n250 STARTTLS\r\n"),
+                          (True, b"STARTTLS\r\n"),
+                          (False, b"454 4.7.0 TLS not available\r\n"),
+                          (True, b"QUIT\r\n")], None),
+    (25, "smtp-en-claro", [(False, b"220 mx3.ejemplo.es ESMTP\r\n"),
+                           (True, b"HELO cliente.es\r\n"),
+                           (False, b"250 ok\r\n"),
+                           (True, b"MAIL FROM:<a@cliente.es>\r\n"),
+                           (False, b"250 ok\r\n"),
+                           (True, b"QUIT\r\n")], None),
+]
+
+
+def caso_starttls(n, puerto, nombre, dialogo, elegido):
+    """Conexion que empieza en claro y, si elegido no es None, sigue con el
+    mismo handshake TLS de siempre (ClientHello con X25519MLKEM768)."""
+    con = Conexion(f"10.3.0.{n}", f"192.0.2.{100 + n}", 43000 + n, puerto_servidor=puerto, mss=700)
+    con.handshake_tcp()
+    for del_cliente, datos in dialogo:
+        con.enviar(del_cliente, datos)
+    if elegido is not None:     # ClientHello de ~1,7 KB: va en 3 segmentos (mss 700)
+        con.enviar(True, registro(0x16, client_hello(f"{nombre}.ejemplo.es",
+                                                     [GREASE, X25519MLKEM768, X25519, P256],
+                                                     [GREASE, X25519MLKEM768, X25519]), version=0x0301))
+        con.enviar(False, registro(0x16, server_hello(elegido)) + registro(0x14, b"\x01")
+                   + registro(0x17, aleatorio(300)))
+    con.cerrar()
+    return con.paquetes
+
+
+def traza_casos_starttls():
+    pk = []
+    for i, (puerto, nombre, dialogo, elegido) in enumerate(CASOS_STARTTLS, start=1):
+        pk += caso_starttls(i, puerto, nombre, dialogo, elegido)
+    return poner_tiempos(pk)
+
+
 def traza_desordenada():
     con = Conexion("10.0.0.2", "104.16.123.96", 51515, mss=600)
     con.handshake_tcp()
@@ -338,7 +409,8 @@ def main():
                        ("casos_rechazo.pcap", traza_casos_rechazo()),
                        ("casos_puertos.pcap", traza_casos_puertos()),
                        ("reensamblado_desordenado.pcap", traza_desordenada()),
-                       ("rendimiento.pcap", traza_rendimiento(n_rend))]:
+                       ("rendimiento.pcap", traza_rendimiento(n_rend)),
+                       ("casos_starttls.pcap", traza_casos_starttls())]:   # al final: no cambia las demas
         ruta = os.path.join(salida, nombre)
         wrpcap(ruta, pk)
         print(f"{ruta}: {len(pk)} paquetes")

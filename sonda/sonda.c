@@ -244,6 +244,12 @@ struct flujo {
     uint8_t  alerta_nivel;  /* 1 = warning, 2 = fatal                        */
     uint8_t  alerta_desc;   /* codigo de la alerta (40 = handshake_failure)  */
     char     cierre_srv;    /* 'F' = FIN, 'R' = RST, 0 = no cerro            */
+    /* BLOQUE 8: STARTTLS (la conexion empieza en claro y pasa a TLS) */
+    int8_t   st_proto;      /* ST_SMTP, ST_IMAP... ; 0 = TLS desde el inicio */
+    int8_t   st_estado;     /* ST_CLARO, ST_ORDEN, ST_TLS, ST_SIN             */
+    int8_t   st_cli;        /* sentido del cliente (el que hizo el SYN)       */
+    uint32_t st_marca;      /* bytes del servidor antes de la orden STARTTLS  */
+    char     st_tag[32];    /* IMAP: etiqueta de la orden ("a1 STARTTLS")     */
 };
 
 /* --- tabla de grupos (cargada de grupos_pqc.csv) ------------------------ */
@@ -363,6 +369,7 @@ static struct {
     uint64_t flujos;
     uint64_t flujos_cerrados;   /* liberados al ver FIN en los dos sentidos o RST */
     uint64_t flujos_expulsados; /* BLOQUE 7: liberados por inactividad          */
+    uint64_t st_flujos, st_tls, st_rechazado, st_sin;   /* BLOQUE 8: STARTTLS */
     uint64_t desordenados;      /* llegan antes que un hueco anterior        */
     uint64_t retransmisiones;   /* no aportan ningun byte nuevo              */
     uint64_t registros_completos;
@@ -413,10 +420,38 @@ static const struct { uint16_t puerto; const char *servicio; } PUERTOS_TLS[] = {
 };
 #define N_PUERTOS_TLS (sizeof PUERTOS_TLS / sizeof PUERTOS_TLS[0])
 
+/* BLOQUE 8: puertos con STARTTLS. La conexion empieza en texto plano; el
+ * cliente pide pasar a TLS con una orden y, si el servidor acepta, el
+ * siguiente byte de cada sentido ya es TLS (el ClientHello y el
+ * ServerHello de siempre).
+ *   SMTP  (25, 587):  "STARTTLS"          -> "220 ..."
+ *   IMAP  (143):      "a1 STARTTLS"       -> "a1 OK ..."
+ *   POP3  (110):      "STLS"              -> "+OK ..."
+ *   FTP   (21):       "AUTH TLS"          -> "234 ..."
+ *   PostgreSQL (5432): SSLRequest (8 bytes binarios) -> 'S'
+ * No se cubren XMPP (5222, XML) ni LDAP (389, orden binaria ASN.1).     */
+enum { ST_NADA = 0, ST_SMTP, ST_IMAP, ST_POP3, ST_FTP, ST_PGSQL };
+enum { ST_CLARO = 0, ST_ORDEN, ST_TLS, ST_SIN };
+static const struct { uint16_t puerto; const char *servicio; int proto; } PUERTOS_STARTTLS[] = {
+    {21, "ftp", ST_FTP}, {25, "smtp", ST_SMTP}, {110, "pop3", ST_POP3},
+    {143, "imap", ST_IMAP}, {587, "submission", ST_SMTP}, {5432, "postgresql", ST_PGSQL}
+};
+#define N_PUERTOS_STARTTLS (sizeof PUERTOS_STARTTLS / sizeof PUERTOS_STARTTLS[0])
+static const char *NOMBRE_ST[] = {"", "smtp", "imap", "pop3", "ftp", "postgresql"};
+
+static int proto_starttls(uint16_t p)
+{
+    for (size_t i = 0; i < N_PUERTOS_STARTTLS; i++)
+        if (PUERTOS_STARTTLS[i].puerto == p) return PUERTOS_STARTTLS[i].proto;
+    return ST_NADA;
+}
+
 static const char *nombre_servicio(uint16_t p)
 {
     for (size_t i = 0; i < N_PUERTOS_TLS; i++)
         if (PUERTOS_TLS[i].puerto == p) return PUERTOS_TLS[i].servicio;
+    for (size_t i = 0; i < N_PUERTOS_STARTTLS; i++)
+        if (PUERTOS_STARTTLS[i].puerto == p) return PUERTOS_STARTTLS[i].servicio;
     return NULL;
 }
 
@@ -431,6 +466,7 @@ static int leer_puertos(const char *arg)
     for (char *t = strtok(copia, ","); t; t = strtok(NULL, ",")) {
         if (!strcmp(t, "all"))  { todos_puertos = 1; continue; }
         if (!strcmp(t, "tls"))  { for (size_t i = 0; i < N_PUERTOS_TLS; i++) activar_puerto(PUERTOS_TLS[i].puerto); continue; }
+        if (!strcmp(t, "starttls")) { for (size_t i = 0; i < N_PUERTOS_STARTTLS; i++) activar_puerto(PUERTOS_STARTTLS[i].puerto); continue; }
         char *fin;
         long a = strtol(t, &fin, 10), b = a;
         if (*fin == '-') b = strtol(fin + 1, &fin, 10);
@@ -577,6 +613,7 @@ static void liberar_sentido(struct sentido *s)
 static void cerrar_flujo(struct flujo *f)
 {
     if (!f->terminado) informe(f);     /* ClientHello sin respuesta, o TLS 1.2 sin SKE */
+    if (f->st_proto && f->st_estado < ST_TLS) est.st_sin++;   /* BLOQUE 8: acabo en claro */
     uint32_t h = hash_flujo(f->ipv, f->ip_a, f->ip_b, f->puerto_a, f->puerto_b);
     for (struct flujo **pp = &tabla[h]; *pp; pp = &(*pp)->sig)
         if (*pp == f) { *pp = f->sig; break; }
@@ -1146,6 +1183,8 @@ static void j_conexion(const struct flujo *f, const struct veredicto *v,
     j_ip(f->ipv, ips);
     fprintf(salida, ",\"server_port\":%u,\"service\":", ps);
     if (nombre_servicio(ps)) fprintf(salida, "\"%s\"", nombre_servicio(ps)); else fprintf(salida, "null");
+    fprintf(salida, ",\"starttls\":");                      /* BLOQUE 8 */
+    if (f->st_proto) fprintf(salida, "\"%s\"", NOMBRE_ST[f->st_proto]); else fprintf(salida, "null");
     fprintf(salida, ",\"server_name\":");
     if (ch->sni[0]) j_str(ch->sni); else fprintf(salida, "null");
     fprintf(salida, ",\"version_offered\":\"%s\"", ch->ofrece_tls13 ? "TLS 1.3" : "TLS 1.2");
@@ -1603,6 +1642,177 @@ static int enlace_soportado(int dlt)
  * SIEMPRE hay que comprobar caplen antes de leer: si la traza se capturo con
  * un snaplen corto, leer mas alla es un desbordamiento.
  */
+
+/* Lee todos los registros TLS que ya esten completos en el sentido d.
+ * Normalmente es uno (el ClientHello o el ServerHello); tras un
+ * HelloRetryRequest el cliente manda otro ClientHello detras.          */
+static void leer_registros(struct flujo *f, int d)
+{
+    struct sentido *s = &f->dir[d];
+    const uint8_t *rec;
+    uint32_t rlen;
+    int r;
+    while (!f->terminado && !s->fin && (r = siguiente_registro(s, &rec, &rlen)) != 0) {
+        if (r < 0) { parar_sentido(f, d); break; }   /* no es TLS: ignorar */
+        est.registros_completos++;
+        if (verbose) {
+            char a[INET6_ADDRSTRLEN], b[INET6_ADDRSTRLEN];
+            ip_str(f->ipv, d == 0 ? f->ip_a : f->ip_b, a, sizeof a);
+            ip_str(f->ipv, d == 0 ? f->ip_b : f->ip_a, b, sizeof b);
+            fprintf(info, "  >> %s:%u -> %s:%u  registro TLS tipo %u completo: %u bytes\n",
+                    a, d == 0 ? f->puerto_a : f->puerto_b, b, d == 0 ? f->puerto_b : f->puerto_a,
+                    rec[0], rlen);
+        }
+        procesar_registro(f, d, rec, rlen);       /* BLOQUE 4             */
+        s->inicio += rlen;
+    }
+}
+
+/* ======================= BLOQUE 8: STARTTLS ============================
+ * Mientras la conexion va en claro, s->inicio hace de cursor de lectura
+ * de lineas. Cuando el servidor acepta la orden, s->inicio queda justo
+ * donde empieza TLS en cada sentido y a partir de ahi todo sigue igual.  */
+#define ST_MAX_CLARO 16384      /* si no hay STARTTLS en 16 KB, no lo habra */
+
+/* Siguiente linea completa del sentido s: [*ini, *fin) sin el CR LF.
+ * Avanza s->inicio detras del LF. Devuelve 0 si aun no hay linea entera. */
+static int st_linea(struct sentido *s, uint32_t *ini, uint32_t *fin)
+{
+    if (!s->buf) return 0;
+    for (uint32_t i = s->inicio; i < s->contiguos; i++) {
+        if (s->buf[i] != '\n') continue;
+        *ini = s->inicio;
+        *fin = (i > s->inicio && s->buf[i - 1] == '\r') ? i - 1 : i;
+        s->inicio = i + 1;
+        return 1;
+    }
+    return 0;
+}
+
+/* Compara sin distinguir mayusculas una linea con un texto (prefijo o entera) */
+static int st_igual(const uint8_t *l, uint32_t n, const char *t, int prefijo)
+{
+    size_t k = strlen(t);
+    if (n < k || (!prefijo && n != k)) return 0;
+    for (size_t i = 0; i < k; i++) {
+        uint8_t c = l[i];
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if (c != (uint8_t)t[i]) return 0;
+    }
+    return 1;
+}
+
+/* Es esta linea del cliente la orden que pide pasar a TLS? */
+static int st_es_orden(struct flujo *f, const uint8_t *l, uint32_t n)
+{
+    while (n > 0 && l[n - 1] == ' ') n--;
+    switch (f->st_proto) {
+        case ST_SMTP: return st_igual(l, n, "STARTTLS", 0);
+        case ST_POP3: return st_igual(l, n, "STLS", 0);
+        case ST_FTP:  return st_igual(l, n, "AUTH TLS", 1) || st_igual(l, n, "AUTH SSL", 1);
+        case ST_IMAP: {                                 /* "<etiqueta> STARTTLS" */
+            uint32_t e = 0;
+            while (e < n && l[e] != ' ') e++;
+            if (e == 0 || e >= sizeof f->st_tag || e + 1 >= n) return 0;
+            if (!st_igual(l + e + 1, n - e - 1, "STARTTLS", 0)) return 0;
+            memcpy(f->st_tag, l, e);
+            f->st_tag[e] = '\0';
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Respuesta del servidor a la orden: 1 acepta, -1 rechaza, 0 otra linea */
+static int st_respuesta(struct flujo *f, const uint8_t *l, uint32_t n)
+{
+    switch (f->st_proto) {
+        case ST_SMTP: case ST_FTP: {                    /* "220 Ready", "234 ..." */
+            if (n < 3 || l[0] < '0' || l[0] > '9') return 0;
+            if (n > 3 && l[3] == '-') return 0;         /* linea intermedia "220-" */
+            int cod = (l[0] - '0') * 100 + (l[1] - '0') * 10 + (l[2] - '0');
+            if (cod == (f->st_proto == ST_SMTP ? 220 : 234)) return 1;
+            return (l[0] == '4' || l[0] == '5') ? -1 : 0;
+        }
+        case ST_POP3:
+            if (st_igual(l, n, "+OK", 1))  return 1;
+            if (st_igual(l, n, "-ERR", 1)) return -1;
+            return 0;
+        case ST_IMAP: {                                 /* "a1 OK ...", "* ..." se salta */
+            size_t k = strlen(f->st_tag);
+            if (n <= k || memcmp(l, f->st_tag, k) || l[k] != ' ') return 0;
+            if (st_igual(l + k + 1, n - k - 1, "OK", 1)) return 1;
+            return -1;                                  /* NO o BAD */
+        }
+    }
+    return 0;
+}
+
+/* La conexion no paso a TLS (no hubo orden o el servidor la rechazo) */
+static void st_sin_tls(struct flujo *f, int rechazada)
+{
+    f->st_estado = ST_SIN;
+    if (rechazada) est.st_rechazado++; else est.st_sin++;
+    parar_sentido(f, 0);
+    parar_sentido(f, 1);
+    liberar_sentido(&f->dir[0]);
+    liberar_sentido(&f->dir[1]);
+}
+
+/* Avanza el dialogo en claro con lo que haya llegado. */
+static void st_avanzar(struct flujo *f)
+{
+    int c = f->st_cli, v = 1 - c;
+    struct sentido *sc = &f->dir[c], *sv = &f->dir[v];
+    uint32_t ini, fin;
+
+    if (f->st_estado == ST_CLARO && sc->buf) {
+        if (f->st_proto == ST_PGSQL) {              /* SSLRequest: longitud 8, codigo 80877103 */
+            static const uint8_t ssl_req[8] = {0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f};
+            if (sc->contiguos >= 8) {
+                if (memcmp(sc->buf, ssl_req, 8)) { st_sin_tls(f, 0); return; }
+                sc->inicio = 8;
+                f->st_marca = sv->contiguos;
+                f->st_estado = ST_ORDEN;
+            }
+        } else {
+            while (f->st_estado == ST_CLARO && st_linea(sc, &ini, &fin))
+                if (st_es_orden(f, sc->buf + ini, fin - ini)) {
+                    /* Lo que el servidor haya mandado hasta ahora es anterior
+                     * a la orden: su respuesta viene despues de st_marca.   */
+                    f->st_marca = sv->contiguos;
+                    f->st_estado = ST_ORDEN;
+                }
+            if (f->st_estado == ST_CLARO &&
+                (sc->inicio > ST_MAX_CLARO || sc->contiguos - sc->inicio > 4096)) {
+                st_sin_tls(f, 0); return;
+            }
+        }
+    }
+
+    if (f->st_estado == ST_ORDEN && sv->buf) {
+        if (sv->inicio < f->st_marca) sv->inicio = f->st_marca;
+        int r = 0;
+        if (f->st_proto == ST_PGSQL) {
+            if (sv->contiguos > sv->inicio) {
+                r = sv->buf[sv->inicio] == 'S' ? 1 : -1;
+                sv->inicio++;
+            }
+        } else {
+            while (r == 0 && st_linea(sv, &ini, &fin))
+                r = st_respuesta(f, sv->buf + ini, fin - ini);
+        }
+        if (r < 0) { st_sin_tls(f, 1); return; }
+        if (r > 0) {
+            /* Desde aqui, en los dos sentidos, todo es TLS */
+            f->st_estado = ST_TLS;
+            est.st_tls++;
+            leer_registros(f, c);
+            leer_registros(f, v);
+        }
+    }
+}
+
 static void analizar_paquete(u_char *user,
                              const struct pcap_pkthdr *hdr,
                              const u_char *pkt)
@@ -1815,6 +2025,18 @@ static void analizar_paquete(u_char *user,
     struct sentido *s = &f->dir[d];
     uint32_t seq = ntohl(tcp->seq);
 
+    /* BLOQUE 8: el SYN dice quien es el cliente y a que puerto va. Si es un
+     * puerto de STARTTLS, la conexion empieza en claro.                  */
+    if (syn && !f->st_proto && f->n_ch == 0) {
+        int p = proto_starttls(ack ? sport : dport);    /* SYN-ACK: lo manda el servidor */
+        if (p) {
+            f->st_proto = (int8_t)p;
+            f->st_cli = (int8_t)(ack ? 1 - d : d);
+            f->st_estado = ST_CLARO;
+            est.st_flujos++;
+        }
+    }
+
     /* El SYN fija el punto de partida: el primer byte de datos es ISN+1 */
     if (syn) {
         s->isn = seq + 1;
@@ -1835,26 +2057,10 @@ static void analizar_paquete(u_char *user,
 
         if (!s->fin) {
             insertar_segmento(s, seq, datos, datos_len);
-
-            /* Leer todos los registros que ya esten completos en este sentido.
-             * Normalmente es uno (el ClientHello o el ServerHello); tras un
-             * HelloRetryRequest el cliente manda otro ClientHello detras.    */
-            const uint8_t *rec;
-            uint32_t rlen;
-            int r;
-            while (!f->terminado && !s->fin && (r = siguiente_registro(s, &rec, &rlen)) != 0) {
-                if (r < 0) { parar_sentido(f, d); break; }   /* no es TLS: ignorar */
-                est.registros_completos++;
-                if (verbose) {
-                    char a[INET6_ADDRSTRLEN], b[INET6_ADDRSTRLEN];
-                    ip_str(ipv, src, a, sizeof a);
-                    ip_str(ipv, dst, b, sizeof b);
-                    fprintf(info, "  >> %s:%u -> %s:%u  registro TLS tipo %u completo: %u bytes\n",
-                            a, sport, b, dport, rec[0], rlen);
-                }
-                procesar_registro(f, d, rec, rlen);       /* BLOQUE 4             */
-                s->inicio += rlen;
-            }
+            if (f->st_proto && f->st_estado < ST_TLS)
+                st_avanzar(f);                          /* BLOQUE 8: aun en claro */
+            else
+                leer_registros(f, d);
         }
 
         /* Ya clasificada, o sin nada mas que leer: liberar memoria */
@@ -1908,6 +2114,9 @@ static void imprimir_resumen(void)
     fprintf(o, "  Reensamblado\n");
     fprintf(o, "    flujos ..................... %" PRIu64 "  (cerrados por FIN/RST: %" PRIu64 ")\n",
             est.flujos, est.flujos_cerrados);
+    if (est.st_flujos)                                   /* BLOQUE 8 */
+        fprintf(o, "    STARTTLS ................... %" PRIu64 " en claro: %" PRIu64 " pasan a TLS | %" PRIu64
+                " rechazados | %" PRIu64 " sin STARTTLS\n", est.st_flujos, est.st_tls, est.st_rechazado, est.st_sin);
     if (est.flujos_expulsados)
         fprintf(o, "    expulsados por inactividad . %" PRIu64 "  (mas de %d s sin paquetes)\n",
                 est.flujos_expulsados, INACTIVIDAD_S);
@@ -1946,7 +2155,8 @@ static void uso(const char *prog)
             "  -f  leer de un fichero pcap o pcapng\n"
             "  -i  capturar de una interfaz (requiere privilegios; 'any' = todas)\n"
             "  -p  puertos TCP: 443 (por defecto), una lista (443,993,8000-8100),\n"
-            "      tls (los de TLS implicito: 443, 465, 636, 853, 993, 995, 8443...)\n"
+            "      tls (los de TLS implicito: 443, 465, 636, 853, 993, 995, 8443...),\n"
+            "      starttls (21, 25, 110, 143, 587, 5432: empiezan en claro)\n"
             "      o all (cualquier puerto; TLS se reconoce por el contenido)\n"
             "  -F  donde filtrar los puertos: bpf (filtro de libpcap; en vivo, en el\n"
             "      nucleo) o codigo (en la sonda). Por defecto: bpf con -i, codigo con -f\n"

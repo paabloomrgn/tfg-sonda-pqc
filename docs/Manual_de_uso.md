@@ -59,6 +59,7 @@ Hay que usar `-f` o `-i`, no los dos.
 | `-p 993` | Uno concreto |
 | `-p 443,993,8000-8100` | Una lista de puertos y rangos |
 | `-p tls` | Los 18 puertos de TLS implícito (tabla de abajo) |
+| `-p starttls` | Los 6 puertos con STARTTLS: 21, 25, 110, 143, 587, 5432 (ver abajo) |
 | `-p all` | Todos. Solo se analizan las conexiones cuyo primer mensaje es un registro TLS (`0x16 0x03`); el resto se descarta |
 
 Se pueden combinar: `-p tls,8080`.
@@ -83,7 +84,23 @@ La salida es la misma en los dos casos. El filtro BPF deja pasar también los pa
 
 Para comparar los dos modos: `herramientas/medir_filtro.sh traza.pcap nombre` (fichero y en vivo con `tcpreplay`, ver el script).
 
-**No se cubren todavía los puertos con STARTTLS** (25, 587, 143, 110, 389, 21): en ellos la conexión empieza en texto plano y pasa a TLS más tarde.
+### STARTTLS (`-p starttls`)
+
+En estos puertos la conexión empieza en texto plano. El cliente pide pasar a TLS con una orden y, si el servidor acepta, el siguiente byte de cada sentido ya es el ClientHello y el ServerHello de siempre. La sonda sigue el diálogo en claro línea a línea y empieza a leer TLS justo después de la respuesta afirmativa.
+
+| Puerto | Protocolo | Orden del cliente | Respuesta que acepta |
+|---|---|---|---|
+| 25, 587 | SMTP | `STARTTLS` | `220 ...` |
+| 143 | IMAP | `a1 STARTTLS` | `a1 OK ...` |
+| 110 | POP3 | `STLS` | `+OK ...` |
+| 21 | FTP | `AUTH TLS` / `AUTH SSL` | `234 ...` |
+| 5432 | PostgreSQL | SSLRequest (8 bytes binarios) | `S` |
+
+- El protocolo se decide por el puerto del servidor, que se ve en el SYN. Hace falta ver el SYN: si la captura empieza con la conexión abierta, no se analiza.
+- Si el servidor rechaza la orden (`454`, `NO`, `-ERR`…) o no hay orden en los primeros 16 KB, la conexión no se clasifica (no hay TLS); se cuenta en el resumen.
+- En el JSON, el campo `starttls` dice el protocolo (`"smtp"`, `"imap"`…) o `null` si la conexión era TLS desde el principio.
+- Se combinan: `-p tls,starttls` cubre los 24 puertos. Con `-p all` también se siguen.
+- No se cubren XMPP (5222, va en XML) ni LDAP (389, orden binaria ASN.1).
 
 ---
 
@@ -275,7 +292,7 @@ Si «TCP malformados» o «truncados» no son 0, conviene revisar la captura (sn
 ## 10. Limitaciones
 
 - **QUIC (HTTP/3):** va sobre UDP y no se analiza. En navegación con Chrome puede ser un 20 % de los handshakes, casi todos con PQ.
-- **STARTTLS:** no se sigue el diálogo en claro (puertos 25, 587, 143, 110…).
+- **STARTTLS:** solo SMTP, IMAP, POP3, FTP y PostgreSQL, y solo si se ve el SYN.
 - **Conexiones reutilizadas:** si el cliente no abre una conexión nueva, no hay handshake que ver.
 - **Servidor que no responde:** no se puede clasificar (`sin_respuesta`).
 - **Mensajes de handshake repartidos en varios registros TLS:** no se reconstruyen (un ClientHello o ServerHello repartido así es muy raro).
