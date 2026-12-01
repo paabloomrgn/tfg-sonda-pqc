@@ -10,6 +10,8 @@
 #    paquetes que el nucleo descarta porque la sonda no da abasto.
 #    Necesita sudo, iproute2 y tcpreplay (sudo apt install tcpreplay).
 #    Si no se quiere esta parte: VIVO=0 herramientas/medir_filtro.sh ...
+#    Para repetir solo la parte en vivo (sin borrar la de fichero):
+#                                FICHERO=0 herramientas/medir_filtro.sh ...
 #
 # Resultado: medidas/NOMBRE_filtro.csv (una fila por ejecucion)
 set -uo pipefail
@@ -19,13 +21,19 @@ NOMBRE=${2:?Falta el nombre}
 REP=${3:-5}
 MODOS=${4:-"443 tls all"}
 VIVO=${VIVO:-1}
+FICHERO=${FICHERO:-1}
 RAIZ=$(cd "$(dirname "$0")/.." && pwd)
 SONDA="$RAIZ/sonda/sonda"
 CSV="$RAIZ/medidas/${NOMBRE}_filtro.csv"
 cd "$RAIZ/sonda"
 
 [ -x "$SONDA" ] || { echo "Compila antes la sonda (cd sonda && gcc ... -o sonda sonda.c -lpcap)"; exit 1; }
-echo "modo,filtro,puertos,rep,paquetes_sonda,tiempo_s,cpu_s,recibidos,descartados,enviados" > "$CSV"
+CABECERA="modo,filtro,puertos,rep,paquetes_sonda,tiempo_s,cpu_s,recibidos,descartados,enviados"
+if [ "$FICHERO" = 1 ] || [ ! -f "$CSV" ]; then
+    echo "$CABECERA" > "$CSV"
+else
+    grep -v '^vivo,' "$CSV" > "$CSV.tmp" && mv "$CSV.tmp" "$CSV"   # se rehace la parte en vivo
+fi
 
 campo() { sed -n "s/.*$1=\([^ ]*\).*/\1/p" <<< "$2"; }
 fila() {   # modo filtro puertos rep "linea RENDIMIENTO" enviados
@@ -33,6 +41,7 @@ fila() {   # modo filtro puertos rep "linea RENDIMIENTO" enviados
     echo "$1,$2,$3,$4,$(campo paquetes "$l"),$(campo tiempo_s "$l"),$(campo cpu_s "$l"),$(campo recibidos "$l"),$(campo descartados "$l"),$6" >> "$CSV"
 }
 
+if [ "$FICHERO" = 1 ]; then
 echo "== 1. Fichero: $TRAZA ($(du -h "$TRAZA" | cut -f1))"
 cat "$TRAZA" > /dev/null          # que la traza este en la cache de disco
 for p in $MODOS; do
@@ -44,10 +53,16 @@ for p in $MODOS; do
         done
     done
 done
+fi
 
 if [ "$VIVO" = 1 ]; then
     echo "== 2. En vivo: tcpreplay por veth0, sonda en veth1"
-    sudo ip link add veth0 type veth peer name veth1 2>/dev/null
+    # La contrasena se pide una sola vez; si falla, se para aqui
+    sudo -v || { echo "sudo ha fallado: no se puede medir en vivo"; exit 1; }
+    command -v tcpreplay >/dev/null || { echo "Falta tcpreplay: sudo apt install tcpreplay"; exit 1; }
+    sudo ip link del veth0 2>/dev/null
+    sudo ip link add veth0 type veth peer name veth1 ||
+        { echo "No se pudo crear el par veth0/veth1"; exit 1; }
     # MTU grande: las capturas de Windows traen segmentos TSO de hasta 64 KB
     sudo ip link set veth0 mtu 65535; sudo ip link set veth1 mtu 65535
     sudo ip link set veth0 up; sudo ip link set veth1 up
