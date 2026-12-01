@@ -8,7 +8,10 @@
 #    inyecta la traza con tcpreplay a la maxima velocidad por veth0 y la
 #    sonda escucha en veth1. Mide CPU de la sonda, paquetes que le llegan y
 #    paquetes que el nucleo descarta porque la sonda no da abasto.
-#    Necesita sudo, iproute2 y tcpreplay (sudo apt install tcpreplay).
+#    Necesita iproute2 y tcpreplay (sudo apt install tcpreplay), y hay que
+#    lanzar el script entero con sudo:  sudo herramientas/medir_filtro.sh ...
+#    (las versiones nuevas de sudo vuelven a pedir la contrasena dentro del
+#    script, y la sonda en segundo plano se quedaria esperandola).
 #    Si no se quiere esta parte: VIVO=0 herramientas/medir_filtro.sh ...
 #    Para repetir solo la parte en vivo (sin borrar la de fichero):
 #                                FICHERO=0 herramientas/medir_filtro.sh ...
@@ -58,7 +61,7 @@ fi
 if [ "$VIVO" = 1 ]; then
     echo "== 2. En vivo: tcpreplay por veth0, sonda en veth1"
     # La contrasena se pide una sola vez; si falla, se para aqui
-    sudo -v || { echo "sudo ha fallado: no se puede medir en vivo"; exit 1; }
+    [ "$(id -u)" = 0 ] || { echo "La parte en vivo necesita lanzar el script con sudo:"; echo "  sudo FICHERO=0 $0 $*"; exit 1; }
     command -v tcpreplay >/dev/null || { echo "Falta tcpreplay: sudo apt install tcpreplay"; exit 1; }
     sudo ip link del veth0 2>/dev/null
     sudo ip link add veth0 type veth peer name veth1 ||
@@ -70,7 +73,7 @@ if [ "$VIVO" = 1 ]; then
     for p in $MODOS; do
         for f in codigo bpf; do
             for r in $(seq "$REP"); do
-                sudo "$SONDA" -i veth1 -p "$p" -F "$f" -o /dev/null 2> /tmp/sonda_vivo.log &
+                "$SONDA" -i veth1 -p "$p" -F "$f" -o /dev/null 2> /tmp/sonda_vivo.log &
                 sleep 1
                 env=$(sudo tcpreplay -i veth0 --topspeed "$TRAZA" 2>&1 | sed -n 's/.*Successful packets: *\([0-9]*\).*/\1/p')
                 sleep 2
@@ -96,4 +99,5 @@ for (m, p, f), rs in sorted(g.items()):
     print(f"{m:<8}{p:<8}{f:<8}{med('paquetes_sonda'):>12.0f}{med('tiempo_s'):>12.3f}{med('cpu_s'):>10.3f}{med('descartados'):>10.0f}")
 print("(medianas de", len(rs), "repeticiones)")
 EOF
+[ -n "${SUDO_USER:-}" ] && chown "$SUDO_USER" "$CSV"     # que el CSV sea tuyo, no de root
 echo "CSV: $CSV"
