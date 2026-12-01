@@ -60,6 +60,7 @@ fi
 
 if [ "$VIVO" = 1 ]; then
     echo "== 2. En vivo: tcpreplay por veth0, sonda en veth1"
+    LOG=$(mktemp)                   # fichero temporal propio (en /tmp no se puede escribir en el de otro usuario)
     # La contrasena se pide una sola vez; si falla, se para aqui
     [ "$(id -u)" = 0 ] || { echo "La parte en vivo necesita lanzar el script con sudo:"; echo "  sudo FICHERO=0 $0 $*"; exit 1; }
     command -v tcpreplay >/dev/null || { echo "Falta tcpreplay: sudo apt install tcpreplay"; exit 1; }
@@ -73,12 +74,12 @@ if [ "$VIVO" = 1 ]; then
     for p in $MODOS; do
         for f in codigo bpf; do
             for r in $(seq "$REP"); do
-                "$SONDA" -i veth1 -p "$p" -F "$f" -o /dev/null 2> /tmp/sonda_vivo.log &
+                "$SONDA" -i veth1 -p "$p" -F "$f" -o /dev/null 2> "$LOG" &
                 sleep 1
                 env=$(sudo tcpreplay -i veth0 --topspeed "$TRAZA" 2>&1 | sed -n 's/.*Successful packets: *\([0-9]*\).*/\1/p')
                 sleep 2
                 sudo pkill -INT -f "sonda -i veth1"; wait
-                l=$(grep RENDIMIENTO /tmp/sonda_vivo.log)
+                l=$(grep RENDIMIENTO "$LOG")
                 fila vivo "$f" "$p" "$r" "$l" "$env"
                 echo "   -p $p -F $f  rep $r: CPU $(campo cpu_s "$l") s, enviados $env, a la sonda $(campo paquetes "$l"), descartados $(campo descartados "$l")"
             done
