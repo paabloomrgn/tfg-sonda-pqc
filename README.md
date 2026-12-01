@@ -22,7 +22,7 @@ Sonda en C con libpcap. Captura tráfico, reensambla los handshakes TLS y lee `s
 ```bash
 sudo apt install -y libpcap-dev jq
 cd sonda
-gcc -Wall -Wextra -std=gnu11 -O2 -o sonda sonda.c -lpcap
+gcc -Wall -Wextra -std=gnu11 -O2 -o sonda sonda.c -lpcap -lcrypto
 
 ./sonda -f ../trazas/casos_clasificacion.pcap -t          # texto legible
 ./sonda -f traza.pcap -o ../medidas/salida.ndjson         # NDJSON a fichero
@@ -50,6 +50,7 @@ sudo ./sonda -i eth0                                      # en vivo
 
 `casos_puertos.pcap` (TLS en 443, 465, 993, 995, 853 y 8443, más HTTP y SMTP en claro): 1 conexión sin `-p`, 6 con `-p tls` o `-p all`.
 `casos_starttls.pcap` (SMTP 587 y 25, IMAP 143, POP3 110, FTP 21 y PostgreSQL 5432 que pasan a TLS; un SMTP que rechaza con `454` y otro que se queda en claro): 6 conexiones con `-p starttls`; el resumen da 8 en claro, 6 pasan a TLS, 1 rechazado y 1 sin STARTTLS.
+`casos_quic.pcap` (QUIC por UDP 443: PQ, clásico, HelloRetryRequest, rechazo con `CONNECTION_CLOSE`, sin respuesta, QUIC v2 e IPv6, y ruido UDP): 7 conexiones `"transport":"quic"`; con `-Q`, ninguna. Contrastado con tshark.
 
 **Manual completo:** [`docs/Manual_de_uso.md`](docs/Manual_de_uso.md) (opciones, formato de la salida, cómo leer los veredictos, tabla de algoritmos, limitaciones).
 

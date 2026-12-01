@@ -27,13 +27,17 @@ Genera:
     casos_starttls.pcap           SMTP, IMAP, POP3, FTP y PostgreSQL que pasan
                                   a TLS con STARTTLS, uno rechazado y uno que
                                   se queda en claro
+    casos_quic.pcap               QUIC (UDP 443): PQ, clasico, HelloRetryRequest,
+                                  rechazo con CONNECTION_CLOSE, sin respuesta,
+                                  QUIC v2 e IPv6, mas ruido UDP (necesita el
+                                  paquete de Python "cryptography")
 """
 import os
 import random
 import struct
 import sys
 
-from scapy.all import IP, IPv6, IPv6ExtHdrHopByHop, TCP, Ether, Raw, conf, wrpcap
+from scapy.all import IP, IPv6, IPv6ExtHdrHopByHop, TCP, UDP, Ether, Raw, conf, wrpcap
 
 conf.verb = 0
 
@@ -378,6 +382,148 @@ def traza_casos_starttls():
     return poner_tiempos(pk)
 
 
+
+# ------------------------------------------------------------ QUIC
+# Paquetes Initial cifrados como dice el RFC 9001 (claves a partir del
+# DCID del cliente). Comprobado con los vectores del Apendice A del RFC.
+def _quic():
+    global hmac, hashlib, Cipher, algorithms, modes, AESGCM
+    import hmac, hashlib
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+import hmac, hashlib, struct, os
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+SAL = {1: bytes.fromhex("38762cf7f55934b34d179ae6a4c80cadccbb7f0a"),
+       0x6b3343cf: bytes.fromhex("0dede3def700a6db819381be6e269dcbf9bd2ed9")}
+
+def expand_label(secret, label, length):
+    full = b"tls13 " + label.encode()
+    info = struct.pack("!HB", length, len(full)) + full + b"\x00"
+    return hmac.new(secret, info + b"\x01", hashlib.sha256).digest()[:length]
+
+def claves(dcid, version=1):
+    ini = hmac.new(SAL[version], dcid, hashlib.sha256).digest()
+    v2 = version != 1
+    out = {}
+    for lado, et in (("c", "client in"), ("s", "server in")):
+        sec = expand_label(ini, et, 32)
+        out[lado] = (expand_label(sec, "quicv2 key" if v2 else "quic key", 16),
+                     expand_label(sec, "quicv2 iv" if v2 else "quic iv", 12),
+                     expand_label(sec, "quicv2 hp" if v2 else "quic hp", 16))
+    return out
+
+def varint(v):
+    if v < 64: return bytes([v])
+    if v < 16384: return struct.pack("!H", v | 0x4000)
+    return struct.pack("!I", v | 0x80000000)
+
+def crypto(offset, data): return b"\x06" + varint(offset) + varint(len(data)) + data
+
+def initial(key, dcid, scid, pn, frames, version=1, pad_to=None, token=b""):
+    tipo = 0 if version == 1 else 1
+    pnl = 2
+    b0 = 0xC0 | (tipo << 4) | (pnl - 1)
+    payload = frames
+    hdr_wo_len = bytes([b0]) + struct.pack("!I", version) + bytes([len(dcid)]) + dcid + \
+                 bytes([len(scid)]) + scid + varint(len(token)) + token
+    if pad_to:   # rellenar con PADDING para que el datagrama mida pad_to
+        falta = pad_to - (len(hdr_wo_len) + 2 + pnl + len(payload) + 16)
+        if falta > 0: payload += b"\x00" * falta
+    length = pnl + len(payload) + 16
+    hdr = hdr_wo_len + struct.pack("!H", 0x4000 | length) + struct.pack("!H", pn)
+    k, iv, hp = key
+    nonce = bytes(a ^ b for a, b in zip(iv, (b"\x00" * 8 + struct.pack("!I", pn))))
+    ct = AESGCM(k).encrypt(nonce, payload, hdr)
+    pkt = bytearray(hdr + ct)
+    pn_off = len(hdr) - pnl
+    sample = bytes(pkt[pn_off + 4: pn_off + 20])
+    enc = Cipher(algorithms.AES(hp), modes.ECB()).encryptor()
+    mask = enc.update(sample) + enc.finalize()
+    pkt[0] ^= mask[0] & 0x0f
+    for i in range(pnl): pkt[pn_off + i] ^= mask[1 + i]
+    return bytes(pkt)
+
+
+
+def _udp(cli, srv, pc, ps, del_cliente, datos):
+    ip6 = ":" in cli
+    src, dst = (cli, srv) if del_cliente else (srv, cli)
+    ip = IPv6(src=src, dst=dst) if ip6 else IP(src=src, dst=dst)
+    udp = UDP(sport=pc, dport=ps) if del_cliente else UDP(sport=ps, dport=pc)
+    return Ether(src="02:00:00:00:00:01", dst="02:00:00:00:00:02") / ip / udp / Raw(datos)
+
+
+def _handshake_falso(dcid, scid, version=1):
+    """Paquete Handshake (no se puede descifrar sin las claves del handshake)"""
+    tipo = 2 if version == 1 else 3
+    cuerpo = aleatorio(200)
+    return (bytes([0xC0 | tipo << 4 | 1]) + struct.pack("!I", version) + bytes([len(dcid)]) + dcid
+            + bytes([len(scid)]) + scid + struct.pack("!H", 0x4000 | len(cuerpo)) + cuerpo)
+
+
+def caso_quic(n, sni, claves_cli, respuesta, version=1, ipv6=False):
+    """respuesta: ("elige", grupo) | ("hrr", grupo) | ("cierre", alerta) | ("nada",)"""
+    cli, srv = ((f"2001:db8:9::{n:x}", f"2001:db8:a::{n:x}") if ipv6
+                else (f"10.4.0.{n}", f"192.0.2.{150 + n}"))
+    pc, ps = 50000 + n, 443
+    dcid, scid_c, scid_s = aleatorio(8), aleatorio(8), aleatorio(8)
+    k = claves(dcid, version)
+    grupos = [GREASE, X25519MLKEM768, X25519, P256]
+    ch = client_hello(sni, grupos, claves_cli)
+    # Como Chrome ("chaos protection"): el ClientHello en trozos, en desorden,
+    # repartidos en dos datagramas de 1250 bytes con PING en medio.
+    trozos = [(o, ch[o:o + 300]) for o in range(0, len(ch), 300)]
+    random.shuffle(trozos)
+    mitad = len(trozos) // 2
+    pk = []
+    for pn, parte in enumerate((trozos[:mitad], trozos[mitad:])):
+        frames = b"".join(crypto(o, d) + b"\x01" for o, d in parte)
+        pk.append(_udp(cli, srv, pc, ps, True, initial(k["c"], dcid, scid_c, pn, frames, version, 1250)))
+    pn_s = 0
+    ack = b"\x02\x01\x00\x00\x01"     # ACK de los paquetes 0-1
+    if respuesta[0] == "hrr":
+        hrr = server_hello(respuesta[1], hrr=True)
+        pk.append(_udp(cli, srv, pc, ps, False, initial(k["s"], scid_c, scid_s, pn_s, ack + crypto(0, hrr), version)))
+        pn_s += 1
+        ch2 = client_hello(sni, grupos, [respuesta[1]])
+        # El segundo ClientHello sigue en el mismo flujo CRYPTO (offset = len del 1o)
+        # y va al DCID que eligio el servidor, pero con las claves del DCID original.
+        pk.append(_udp(cli, srv, pc, ps, True, initial(k["c"], scid_s, scid_c, 2, crypto(len(ch), ch2), version, 1250)))
+        sh = server_hello(respuesta[1])
+        pk.append(_udp(cli, srv, pc, ps, False, initial(k["s"], scid_c, scid_s, pn_s, crypto(len(hrr), sh), version)
+                       + _handshake_falso(scid_c, scid_s, version)))
+    elif respuesta[0] == "elige":
+        sh = server_hello(respuesta[1])
+        pk.append(_udp(cli, srv, pc, ps, False, initial(k["s"], scid_c, scid_s, pn_s, ack + crypto(0, sh), version)
+                       + _handshake_falso(scid_c, scid_s, version)))
+    elif respuesta[0] == "cierre":     # CONNECTION_CLOSE con error 0x100 + alerta TLS
+        cc = b"\x1c" + varint(0x100 + respuesta[1]) + b"\x06" + varint(0)
+        pk.append(_udp(cli, srv, pc, ps, False, initial(k["s"], scid_c, scid_s, pn_s, ack + cc, version)))
+    if respuesta[0] in ("elige", "hrr"):    # algo de trafico ya cifrado (cabecera corta)
+        for i in range(3):
+            pk.append(_udp(cli, srv, pc, ps, i % 2 == 0, bytes([0x40 | 1]) + scid_s + aleatorio(100)))
+    return pk
+
+
+def traza_casos_quic():
+    _quic()
+    pk = []
+    pk += caso_quic(1, "q1-pq.ejemplo.es", [GREASE, X25519MLKEM768, X25519], ("elige", X25519MLKEM768))
+    pk += caso_quic(2, "q2-clasico.ejemplo.es", [GREASE, X25519], ("elige", X25519))
+    pk += caso_quic(3, "q3-hrr.ejemplo.es", [GREASE, X25519], ("hrr", X25519MLKEM768))
+    pk += caso_quic(4, "q4-rechaza.ejemplo.es", [GREASE, X25519MLKEM768, X25519], ("cierre", 40))
+    pk += caso_quic(5, "q5-sin-respuesta.ejemplo.es", [GREASE, X25519MLKEM768, X25519], ("nada",))
+    pk += caso_quic(6, "q6-quic-v2.ejemplo.es", [GREASE, X25519MLKEM768, X25519], ("elige", X25519MLKEM768),
+                    version=0x6b3343cf)
+    pk += caso_quic(7, "q7-ipv6.ejemplo.es", [GREASE, X25519MLKEM768, X25519], ("elige", X25519MLKEM768),
+                    ipv6=True)
+    pk.append(_udp("10.4.0.99", "192.0.2.99", 50099, 443, True, aleatorio(300)))   # UDP 443 que no es QUIC
+    return poner_tiempos(pk)
+
+
 def traza_desordenada():
     con = Conexion("10.0.0.2", "104.16.123.96", 51515, mss=600)
     con.handshake_tcp()
@@ -410,7 +556,8 @@ def main():
                        ("casos_puertos.pcap", traza_casos_puertos()),
                        ("reensamblado_desordenado.pcap", traza_desordenada()),
                        ("rendimiento.pcap", traza_rendimiento(n_rend)),
-                       ("casos_starttls.pcap", traza_casos_starttls())]:   # al final: no cambia las demas
+                       ("casos_starttls.pcap", traza_casos_starttls()),     # al final: no cambian
+                       ("casos_quic.pcap", traza_casos_quic())]:            # las demas
         ruta = os.path.join(salida, nombre)
         wrpcap(ruta, pk)
         print(f"{ruta}: {len(pk)} paquetes")

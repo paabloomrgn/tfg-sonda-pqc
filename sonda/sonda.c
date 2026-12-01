@@ -39,6 +39,8 @@
 #include <sys/socket.h>     /* AF_INET, AF_INET6                           */
 
 #include <pcap.h>
+#include <openssl/evp.h>        /* BLOQUE 9: AES-128 (ECB y GCM) para QUIC  */
+#include <openssl/hmac.h>       /* BLOQUE 9: HMAC-SHA256 para HKDF          */
 #include <arpa/inet.h>      /* ntohs, ntohl, inet_ntop */
 
 /* Tipos de enlace que puede no definir una libpcap antigua */
@@ -250,6 +252,11 @@ struct flujo {
     int8_t   st_cli;        /* sentido del cliente (el que hizo el SYN)       */
     uint32_t st_marca;      /* bytes del servidor antes de la orden STARTTLS  */
     char     st_tag[32];    /* IMAP: etiqueta de la orden ("a1 STARTTLS")     */
+    /* BLOQUE 9: QUIC */
+    int8_t   quic;          /* 1 = conexion QUIC (UDP)                         */
+    int8_t   q_cli;         /* sentido del cliente                             */
+    uint32_t q_version;     /* 1 = QUIC v1 (RFC 9000), 0x6b3343cf = v2         */
+    uint8_t  q_clave[2][16], q_iv[2][12], q_hp[2][16];  /* [0] cliente [1] servidor */
 };
 
 /* --- tabla de grupos (cargada de grupos_pqc.csv) ------------------------ */
@@ -370,6 +377,8 @@ static struct {
     uint64_t flujos_cerrados;   /* liberados al ver FIN en los dos sentidos o RST */
     uint64_t flujos_expulsados; /* BLOQUE 7: liberados por inactividad          */
     uint64_t st_flujos, st_tls, st_rechazado, st_sin;   /* BLOQUE 8: STARTTLS */
+    uint64_t udp_puerto, q_initial, q_descifrados, q_no_descifrados, q_otra_version,
+             q_flujos, q_cierres, q_tramas_raras;       /* BLOQUE 9: QUIC     */
     uint64_t desordenados;      /* llegan antes que un hueco anterior        */
     uint64_t retransmisiones;   /* no aportan ningun byte nuevo              */
     uint64_t registros_completos;
@@ -403,6 +412,7 @@ static char     texto_puertos[256] = "443";
  *           despues de leer Ethernet, IP y TCP (puerto_activo).
  * Por defecto: bpf en vivo y codigo con fichero (como hasta ahora).     */
 static int      filtro_bpf = -1;        /* 1 bpf, 0 codigo, -1 por defecto */
+static int      quic_activo = 1;        /* BLOQUE 9: -Q lo desactiva (solo TCP) */
 static char     texto_filtro[4400] = "";
 
 static int puerto_activo(uint16_t p) { return todos_puertos || (puertos[p >> 3] >> (p & 7) & 1); }
@@ -489,8 +499,10 @@ static int leer_puertos(const char *arg)
 #define BPF_IPV6_EXT "(ip6 and ip6[6] != 6 and ip6[6] != 17 and ip6[6] != 58)"
 static void construir_filtro(char *f, size_t n)
 {
+    /* BLOQUE 9: con QUIC tambien interesa UDP en los mismos puertos */
+    const char *tr = quic_activo ? "(tcp or udp)" : "tcp";
     if (todos_puertos) {
-        snprintf(f, n, "tcp or " BPF_IPV6_EXT " or (vlan and (tcp or " BPF_IPV6_EXT "))");
+        snprintf(f, n, "%s or " BPF_IPV6_EXT " or (vlan and (%s or " BPF_IPV6_EXT "))", tr, tr);
         return;
     }
     char lista[2048] = "";
@@ -501,15 +513,15 @@ static void construir_filtro(char *f, size_t n)
         while (q + 1 < 65536 && puerto_activo((uint16_t)(q + 1))) q++;
         size_t l = strlen(lista);
         if (l > sizeof lista - 40) {        /* lista enorme: solo TCP */
-            snprintf(f, n, "tcp or " BPF_IPV6_EXT " or (vlan and (tcp or " BPF_IPV6_EXT "))");
+            snprintf(f, n, "%s or " BPF_IPV6_EXT " or (vlan and (%s or " BPF_IPV6_EXT "))", tr, tr);
             return;
         }
         if (q == p) snprintf(lista + l, sizeof lista - l, "%sport %u", l ? " or " : "", p);
         else        snprintf(lista + l, sizeof lista - l, "%sportrange %u-%u", l ? " or " : "", p, q);
         p = q + 1;
     }
-    snprintf(f, n, "(tcp and (%s)) or " BPF_IPV6_EXT
-             " or (vlan and ((tcp and (%s)) or " BPF_IPV6_EXT "))", lista, lista);
+    snprintf(f, n, "(%s and (%s)) or " BPF_IPV6_EXT
+             " or (vlan and ((%s and (%s)) or " BPF_IPV6_EXT "))", tr, lista, tr, lista);
 }
 
 static double ahora(void)
@@ -573,7 +585,7 @@ static uint32_t hash_flujo(uint8_t ipv, const uint8_t *a, const uint8_t *b,
  * crear != 0 lo crea; si no, devuelve NULL (asi un ACK suelto despues de
  * cerrar la conexion no vuelve a crear un flujo vacio).                    */
 static struct flujo *buscar_flujo(uint8_t ipv, const uint8_t *src, uint16_t sport,
-                                  const uint8_t *dst, uint16_t dport, int *d, int crear)
+                                  const uint8_t *dst, uint16_t dport, int *d, int crear, int quic)
 {
     const uint8_t *a = src, *b = dst;
     uint16_t pa = sport, pb = dport;
@@ -584,7 +596,7 @@ static struct flujo *buscar_flujo(uint8_t ipv, const uint8_t *src, uint16_t spor
     }
     uint32_t h = hash_flujo(ipv, a, b, pa, pb);
     for (struct flujo *f = tabla[h]; f; f = f->sig)
-        if (f->ipv == ipv && f->puerto_a == pa && f->puerto_b == pb &&
+        if (f->ipv == ipv && f->puerto_a == pa && f->puerto_b == pb && f->quic == quic &&
             !memcmp(f->ip_a, a, 16) && !memcmp(f->ip_b, b, 16))
             return f;
     if (!crear) return NULL;
@@ -595,6 +607,7 @@ static struct flujo *buscar_flujo(uint8_t ipv, const uint8_t *src, uint16_t spor
     memcpy(f->ip_a, a, 16); memcpy(f->ip_b, b, 16);
     f->puerto_a = pa; f->puerto_b = pb;
     f->dir_cliente = -1;
+    f->quic = (int8_t)quic;
     f->t_primero = f->t_ultimo = t_paquete;
     f->sig = tabla[h];
     tabla[h] = f;
@@ -1177,7 +1190,8 @@ static void j_conexion(const struct flujo *f, const struct veredicto *v,
     j_tiempo(f->t_primero);
     fprintf(salida, ",\"last_seen\":");
     j_tiempo(f->t_ultimo);
-    fprintf(salida, ",\"transport\":\"tcp\",\"ip_version\":%u,\"client_ip\":", f->ipv);
+    fprintf(salida, ",\"transport\":\"%s\",\"ip_version\":%u,\"client_ip\":",
+            f->quic ? "quic" : "tcp", f->ipv);
     j_ip(f->ipv, ipc);
     fprintf(salida, ",\"client_port\":%u,\"server_ip\":", pc);
     j_ip(f->ipv, ips);
@@ -1668,6 +1682,270 @@ static void leer_registros(struct flujo *f, int d)
     }
 }
 
+/* ======================= BLOQUE 9: QUIC ================================
+ * En QUIC (HTTP/3, UDP 443) el handshake es el mismo TLS 1.3, pero no va
+ * en registros TLS: va en tramas CRYPTO dentro de paquetes "Initial", y
+ * esos paquetes van cifrados. La clave, sin embargo, no es secreta: se
+ * calcula a partir del Destination Connection ID que el cliente pone en
+ * su primer Initial (RFC 9001, 5.2). Asi que cualquier observador puede
+ * descifrar el ClientHello y el ServerHello, que es todo lo que necesita
+ * la sonda. Pasos para cada paquete Initial:
+ *   1. Claves: HKDF-Extract(sal de la version, DCID) -> "client in" /
+ *      "server in" -> "quic key", "quic iv", "quic hp".
+ *   2. Quitar la proteccion de cabecera: AES-ECB(hp, 16 bytes de muestra)
+ *      da una mascara para el primer byte y el numero de paquete.
+ *   3. Descifrar la carga con AES-128-GCM (nonce = iv XOR numero).
+ *   4. Leer las tramas: las CRYPTO se colocan por su offset (como los
+ *      bytes de TCP) y de ahi salen ClientHello y ServerHello completos.
+ * El resto del trafico QUIC (cabecera corta) va cifrado con claves de
+ * verdad y se ignora.                                                    */
+#define QUIC_V1 0x00000001u
+#define QUIC_V2 0x6b3343cfu
+static const uint8_t SAL_V1[20] = {0x38,0x76,0x2c,0xf7,0xf5,0x59,0x34,0xb3,0x4d,0x17,
+                                   0x9a,0xe6,0xa4,0xc8,0x0c,0xad,0xcc,0xbb,0x7f,0x0a};
+static const uint8_t SAL_V2[20] = {0x0d,0xed,0xe3,0xde,0xf7,0x00,0xa6,0xdb,0x81,0x93,
+                                   0x81,0xbe,0x6e,0x26,0x9d,0xcb,0xf9,0xbd,0x2e,0xd9};
+
+/* Entero de longitud variable de QUIC: los 2 bits altos dan 1, 2, 4 u 8 B */
+static int q_varint(const uint8_t *p, uint32_t n, uint32_t *pos, uint64_t *v)
+{
+    if (*pos >= n) return 0;
+    uint32_t l = 1u << (p[*pos] >> 6);
+    if (*pos + l > n) return 0;
+    uint64_t x = p[*pos] & 0x3f;
+    for (uint32_t i = 1; i < l; i++) x = x << 8 | p[*pos + i];
+    *pos += l;
+    *v = x;
+    return 1;
+}
+
+/* HKDF-Expand-Label de TLS 1.3 (RFC 8446, 7.1) con contexto vacio.
+ * Todas las salidas que hacen falta caben en un bloque de SHA-256.     */
+static void q_expand(const uint8_t *secreto, const char *etiqueta, uint8_t *out, uint8_t l)
+{
+    uint8_t info[64], t[32];
+    size_t e = strlen(etiqueta), n = 0;
+    info[n++] = 0; info[n++] = l;
+    info[n++] = (uint8_t)(6 + e);
+    memcpy(info + n, "tls13 ", 6); n += 6;
+    memcpy(info + n, etiqueta, e); n += e;
+    info[n++] = 0;                      /* contexto vacio */
+    info[n++] = 1;                      /* contador del primer bloque */
+    unsigned int tl = 32;
+    HMAC(EVP_sha256(), secreto, 32, info, n, t, &tl);
+    memcpy(out, t, l);
+}
+
+/* Claves Initial de cliente ([0]) y servidor ([1]) a partir del DCID */
+static void q_claves(struct flujo *f, const uint8_t *dcid, uint8_t dl, uint32_t ver)
+{
+    uint8_t inicial[32], sec[32];
+    unsigned int l = 32;
+    int v2 = ver == QUIC_V2;
+    HMAC(EVP_sha256(), v2 ? SAL_V2 : SAL_V1, 20, dcid, dl, inicial, &l);   /* HKDF-Extract */
+    for (int i = 0; i < 2; i++) {
+        q_expand(inicial, i == 0 ? "client in" : "server in", sec, 32);
+        q_expand(sec, v2 ? "quicv2 key" : "quic key", f->q_clave[i], 16);
+        q_expand(sec, v2 ? "quicv2 iv"  : "quic iv",  f->q_iv[i], 12);
+        q_expand(sec, v2 ? "quicv2 hp"  : "quic hp",  f->q_hp[i], 16);
+    }
+    f->q_version = ver;
+}
+
+/* Quita la proteccion de cabecera y descifra un paquete Initial.
+ * pkt: paquete entero; pn_off: donde empieza el numero de paquete;
+ * fin: donde acaba (segun el campo Length). Deja el texto en claro en
+ * out y su longitud en *n_out. Devuelve 1 si la etiqueta GCM cuadra.  */
+static int q_descifrar(const struct flujo *f, int k, const uint8_t *pkt, uint32_t pn_off,
+                       uint32_t fin, uint8_t *out, uint32_t *n_out)
+{
+    if (pn_off + 4 + 16 > fin) return 0;
+    uint8_t mascara[32];
+    int l = 0, ok = 0;
+    EVP_CIPHER_CTX *c = EVP_CIPHER_CTX_new();
+    if (!c) return 0;
+    if (EVP_EncryptInit_ex(c, EVP_aes_128_ecb(), NULL, f->q_hp[k], NULL) == 1) {
+        EVP_CIPHER_CTX_set_padding(c, 0);
+        ok = EVP_EncryptUpdate(c, mascara, &l, pkt + pn_off + 4, 16) == 1;
+    }
+    if (!ok) { EVP_CIPHER_CTX_free(c); return 0; }
+
+    uint8_t cab[64 + 1024];             /* cabecera en claro = datos asociados (AAD) */
+    uint8_t b0 = pkt[0] ^ (mascara[0] & 0x0f);
+    uint32_t pnl = (b0 & 3u) + 1, pn = 0;
+    if (pn_off + pnl > sizeof cab || pn_off + pnl + 16 > fin) { EVP_CIPHER_CTX_free(c); return 0; }
+    memcpy(cab, pkt, pn_off + pnl);
+    cab[0] = b0;
+    for (uint32_t i = 0; i < pnl; i++) {
+        cab[pn_off + i] = pkt[pn_off + i] ^ mascara[1 + i];
+        pn = pn << 8 | cab[pn_off + i];
+    }
+    uint8_t nonce[12];
+    memcpy(nonce, f->q_iv[k], 12);
+    for (int i = 0; i < 4; i++) nonce[11 - i] ^= (uint8_t)(pn >> (8 * i));
+
+    const uint8_t *cifrado = pkt + pn_off + pnl;
+    uint32_t nc = fin - pn_off - pnl - 16;
+    ok = EVP_DecryptInit_ex(c, EVP_aes_128_gcm(), NULL, f->q_clave[k], nonce) == 1 &&
+         EVP_DecryptUpdate(c, NULL, &l, cab, (int)(pn_off + pnl)) == 1 &&
+         EVP_DecryptUpdate(c, out, &l, cifrado, (int)nc) == 1 &&
+         EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_GCM_SET_TAG, 16, (void *)(cifrado + nc)) == 1 &&
+         EVP_DecryptFinal_ex(c, out + l, &l) == 1;
+    EVP_CIPHER_CTX_free(c);
+    *n_out = nc;
+    return ok;
+}
+
+/* Mensajes de handshake completos del flujo CRYPTO del sentido d.
+ * Aqui no hay registros TLS: el flujo es tipo (1) + longitud (3) + cuerpo. */
+static void q_leer_mensajes(struct flujo *f, int d)
+{
+    struct sentido *s = &f->dir[d];
+    while (!f->terminado && !s->fin && s->buf && s->contiguos >= s->inicio + TLS_HS_HLEN) {
+        const uint8_t *m = s->buf + s->inicio;
+        uint32_t mlen = (uint32_t)m[1] << 16 | (uint32_t)m[2] << 8 | m[3];
+        if (mlen > STREAM_MAX - TLS_HS_HLEN) { parar_sentido(f, d); return; }
+        if (s->contiguos < s->inicio + TLS_HS_HLEN + mlen) return;     /* faltan bytes */
+        est.registros_completos++;
+        procesar_mensaje(f, d, m[0], m + TLS_HS_HLEN, mlen);
+        s->inicio += TLS_HS_HLEN + mlen;
+    }
+}
+
+/* Tramas del Initial descifrado. Devuelve 0 si alguna no se entiende. */
+static int q_tramas(struct flujo *f, int d, const uint8_t *p, uint32_t n)
+{
+    uint32_t pos = 0;
+    uint64_t t, a, b, c;
+    while (pos < n) {
+        if (!q_varint(p, n, &pos, &t)) return 0;
+        switch (t) {
+            case 0x00: case 0x01: break;                    /* PADDING, PING */
+            case 0x02: case 0x03:                           /* ACK */
+                if (!q_varint(p, n, &pos, &a) || !q_varint(p, n, &pos, &a) ||
+                    !q_varint(p, n, &pos, &c) || !q_varint(p, n, &pos, &a)) return 0;
+                for (uint64_t i = 0; i < c; i++)
+                    if (!q_varint(p, n, &pos, &a) || !q_varint(p, n, &pos, &a)) return 0;
+                if (t == 0x03)
+                    for (int i = 0; i < 3; i++) if (!q_varint(p, n, &pos, &a)) return 0;
+                break;
+            case 0x06: {                                    /* CRYPTO */
+                if (!q_varint(p, n, &pos, &a) || !q_varint(p, n, &pos, &b) || b > n - pos) return 0;
+                struct sentido *s = &f->dir[d];
+                if (!s->fin && a < STREAM_MAX)
+                    insertar_segmento(s, (uint32_t)a, p + pos, (uint32_t)b);   /* isn = 0 */
+                pos += (uint32_t)b;
+                break;
+            }
+            case 0x1c: case 0x1d: {                         /* CONNECTION_CLOSE */
+                if (!q_varint(p, n, &pos, &a)) return 0;
+                if (t == 0x1c && !q_varint(p, n, &pos, &b)) return 0;
+                if (!q_varint(p, n, &pos, &c) || c > n - pos) return 0;
+                pos += (uint32_t)c;
+                est.q_cierres++;
+                /* Error 0x01XX = alerta TLS XX (RFC 9001, 4.8). Es el
+                 * equivalente QUIC del Alert en claro de TCP (BLOQUE 6). */
+                if (d != f->q_cli && f->n_ch > 0 && !f->hay_sh && !f->terminado &&
+                    a >= 0x100 && a <= 0x1ff) {
+                    f->hay_alerta = 1;
+                    f->alerta_nivel = 2;
+                    f->alerta_desc = (uint8_t)(a & 0xff);
+                    est.alertas++;
+                    terminar(f);
+                }
+                break;
+            }
+            default: return 0;          /* no deberia haber otras en un Initial */
+        }
+    }
+    return 1;
+}
+
+/* Un datagrama UDP del puerto: puede llevar varios paquetes QUIC juntos
+ * (por ejemplo, Initial + Handshake del servidor). Solo interesan los
+ * Initial; los demas se saltan con su campo Length.                     */
+static void analizar_quic(uint8_t ipv, const uint8_t *src, uint16_t sport,
+                          const uint8_t *dst, uint16_t dport, const uint8_t *u, uint32_t n)
+{
+    static uint8_t claro[2048];
+    uint32_t p = 0;
+    while (p + 7 < n) {
+        const uint8_t *q = u + p;
+        if (!(q[0] & 0x80) || !(q[0] & 0x40)) return;        /* cabecera corta: cifrado */
+        uint32_t ver = (uint32_t)q[1] << 24 | (uint32_t)q[2] << 16 | (uint32_t)q[3] << 8 | q[4];
+        if (ver == 0) return;                                 /* Version Negotiation */
+        if (ver != QUIC_V1 && ver != QUIC_V2) { est.q_otra_version++; return; }
+        uint32_t tipo = (q[0] >> 4) & 3;
+        int initial = ver == QUIC_V1 ? tipo == 0 : tipo == 1;
+        int retry   = ver == QUIC_V1 ? tipo == 3 : tipo == 0;
+        if (retry) return;                                    /* sin campo Length */
+
+        uint32_t m = n - p, pos = 5;
+        uint64_t v;
+        uint8_t dl = q[pos++];
+        if (dl > 20 || pos + dl + 1 > m) return;
+        const uint8_t *dcid = q + pos;
+        pos += dl;
+        uint8_t sl = q[pos++];
+        if (sl > 20 || pos + sl > m) return;
+        pos += sl;
+        if (initial) {                                        /* Token */
+            if (!q_varint(q, m, &pos, &v) || v > m - pos) return;
+            pos += (uint32_t)v;
+        }
+        if (!q_varint(q, m, &pos, &v) || v > m - pos) return; /* Length */
+        uint32_t fin = pos + (uint32_t)v;
+
+        if (initial && fin - pos <= sizeof claro + 20) {
+            est.q_initial++;
+            int d;
+            struct flujo *f = buscar_flujo(ipv, src, sport, dst, dport, &d, 0, 1);
+            uint32_t nc = 0;
+            int k = -1;
+            if (f) {
+                k = d == f->q_cli ? 0 : 1;
+                if (!q_descifrar(f, k, q, pos, fin, claro, &nc)) {
+                    /* Tras un Retry el cliente cambia de DCID y de claves */
+                    struct flujo tmp;
+                    if (k == 0) {
+                        q_claves(&tmp, dcid, dl, ver);
+                        if (q_descifrar(&tmp, 0, q, pos, fin, claro, &nc)) q_claves(f, dcid, dl, ver);
+                        else k = -1;
+                    } else k = -1;
+                }
+            } else {
+                /* Flujo nuevo solo si el paquete se descifra como Initial de
+                 * cliente con claves de su propio DCID: asi se sabe que es
+                 * el cliente y que de verdad es QUIC.                       */
+                struct flujo tmp;
+                q_claves(&tmp, dcid, dl, ver);
+                if (q_descifrar(&tmp, 0, q, pos, fin, claro, &nc)) {
+                    f = buscar_flujo(ipv, src, sport, dst, dport, &d, 1, 1);
+                    if (f) {
+                        q_claves(f, dcid, dl, ver);
+                        f->q_cli = (int8_t)d;
+                        f->dir[0].tiene_isn = f->dir[1].tiene_isn = 1;   /* offset 0 = byte 0 */
+                        est.q_flujos++;
+                        k = 0;
+                    }
+                }
+            }
+            if (k < 0) est.q_no_descifrados++;
+            else {
+                est.q_descifrados++;
+                f->t_ultimo = t_paquete;
+                if (!f->terminado) {
+                    /* Si alguna trama no se entiende, se aprovecha lo leido antes */
+                    if (!q_tramas(f, d, claro, nc)) est.q_tramas_raras++;
+                    q_leer_mensajes(f, d);
+                }
+                if (f->terminado) { liberar_sentido(&f->dir[0]); liberar_sentido(&f->dir[1]); }
+            }
+        }
+        p += fin;
+    }
+}
+
 /* ======================= BLOQUE 8: STARTTLS ============================
  * Mientras la conexion va en claro, s->inicio hace de cursor de lectura
  * de lineas. Cuando el servidor acepta la orden, s->inicio queda justo
@@ -1945,7 +2223,17 @@ static void analizar_paquete(u_char *user,
 
     switch (proto) {
         case IPPROTO_TCP_: est.tcp++; break;
-        case IPPROTO_UDP_: est.udp++; return;
+        case IPPROTO_UDP_:                                  /* BLOQUE 9: QUIC */
+            est.udp++;
+            if (quic_activo && payload_len >= 8 && caplen >= off + 8) {
+                uint16_t up_o = leer_be16(pkt + off), up_d = leer_be16(pkt + off + 2);
+                uint32_t ulen = (uint32_t)payload_len - 8;
+                if ((puerto_activo(up_o) || puerto_activo(up_d)) && caplen >= off + 8 + ulen) {
+                    est.udp_puerto++;
+                    analizar_quic(ipv, src, up_o, dst, up_d, pkt + off + 8, ulen);
+                }
+            }
+            return;
         default:           est.otros_proto++; return;
     }
 
@@ -2010,7 +2298,7 @@ static void analizar_paquete(u_char *user,
      * conexion que no conocemos (la captura empezo con ella abierta, o se
      * expulso por inactividad) no se podria analizar y solo gastaria memoria. */
     int empieza_tls = datos_len >= TLS_REC_HLEN && datos[0] == TLS_HANDSHAKE && datos[1] == 0x03;
-    struct flujo *f = buscar_flujo(ipv, src, sport, dst, dport, &d, syn || empieza_tls);
+    struct flujo *f = buscar_flujo(ipv, src, sport, dst, dport, &d, syn || empieza_tls, 0);
     if (!f) return;
 
     /* SYN nuevo sobre un flujo que ya tenia TLS: el cliente ha reutilizado
@@ -2018,7 +2306,7 @@ static void analizar_paquete(u_char *user,
     if (syn && !ack && (f->terminado || f->n_ch > 0)) {
         cerrar_flujo(f);
         est.flujos_cerrados++;
-        f = buscar_flujo(ipv, src, sport, dst, dport, &d, 1);
+        f = buscar_flujo(ipv, src, sport, dst, dport, &d, 1, 0);
         if (!f) return;
     }
     f->t_ultimo = t_paquete;
@@ -2114,6 +2402,12 @@ static void imprimir_resumen(void)
     fprintf(o, "  Reensamblado\n");
     fprintf(o, "    flujos ..................... %" PRIu64 "  (cerrados por FIN/RST: %" PRIu64 ")\n",
             est.flujos, est.flujos_cerrados);
+    if (est.udp_puerto)                                  /* BLOQUE 9 */
+        fprintf(o, "  QUIC (UDP de los puertos) .... %" PRIu64 " datagramas\n"
+                   "    paquetes Initial ........... %" PRIu64 "  (descifrados %" PRIu64 ", no %" PRIu64 ")\n"
+                   "    conexiones QUIC ............ %" PRIu64 "%s\n",
+                est.udp_puerto, est.q_initial, est.q_descifrados, est.q_no_descifrados, est.q_flujos,
+                est.q_otra_version ? "  (hay versiones de QUIC no soportadas)" : "");
     if (est.st_flujos)                                   /* BLOQUE 8 */
         fprintf(o, "    STARTTLS ................... %" PRIu64 " en claro: %" PRIu64 " pasan a TLS | %" PRIu64
                 " rechazados | %" PRIu64 " sin STARTTLS\n", est.st_flujos, est.st_tls, est.st_rechazado, est.st_sin);
@@ -2151,7 +2445,7 @@ static void uso(const char *prog)
 {
     fprintf(stderr,
             "Uso: %s (-f traza.pcap | -i interfaz) [-p puertos] [-g grupos.csv]\n"
-            "          [-F bpf|codigo] [-o salida.ndjson] [-t] [-v]\n"
+            "          [-F bpf|codigo] [-Q] [-o salida.ndjson] [-t] [-v]\n"
             "  -f  leer de un fichero pcap o pcapng\n"
             "  -i  capturar de una interfaz (requiere privilegios; 'any' = todas)\n"
             "  -p  puertos TCP: 443 (por defecto), una lista (443,993,8000-8100),\n"
@@ -2160,6 +2454,8 @@ static void uso(const char *prog)
             "      o all (cualquier puerto; TLS se reconoce por el contenido)\n"
             "  -F  donde filtrar los puertos: bpf (filtro de libpcap; en vivo, en el\n"
             "      nucleo) o codigo (en la sonda). Por defecto: bpf con -i, codigo con -f\n"
+            "  -Q  no analizar QUIC (por defecto se leen los Initial de QUIC en los\n"
+            "      mismos puertos, por UDP)\n"
             "  -g  tabla de grupos (por defecto grupos_pqc.csv)\n"
             "  -o  escribir la salida en un fichero (por defecto, la pantalla)\n"
             "  -t  salida en texto legible en lugar de JSON\n"
@@ -2176,7 +2472,7 @@ int main(int argc, char **argv)
     int opt;
 
     activar_puerto(443);       /* por defecto, solo HTTPS */
-    while ((opt = getopt(argc, argv, "f:i:p:g:o:F:tvh")) != -1) {
+    while ((opt = getopt(argc, argv, "f:i:p:g:o:F:Qtvh")) != -1) {
         switch (opt) {
             case 'f': fichero  = optarg; break;
             case 'g': fichero_grupos = optarg; break;
@@ -2187,6 +2483,7 @@ int main(int argc, char **argv)
                 if (leer_puertos(optarg) != 0) { fprintf(stderr, "Puertos no validos: %s\n", optarg); return 1; }
                 break;
             case 'v': verbose = 1; break;
+            case 'Q': quic_activo = 0; break;           /* BLOQUE 9 */
             case 'F':
                 if      (!strcmp(optarg, "bpf"))    filtro_bpf = 1;
                 else if (!strcmp(optarg, "codigo")) filtro_bpf = 0;

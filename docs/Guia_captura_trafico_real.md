@@ -17,7 +17,7 @@ En WSL2 (modo NAT), `tcpdump` dentro de Ubuntu **solo ve el tráfico de WSL**, n
 
 ```bash
 cd ~/tfg && git pull
-cd sonda && gcc -Wall -Wextra -std=gnu11 -O2 -o sonda sonda.c -lpcap
+cd sonda && gcc -Wall -Wextra -std=gnu11 -O2 -o sonda sonda.c -lpcap -lcrypto
 python3 ../herramientas/gen_trazas.py ../trazas 3000      # regenera también casos_ipv6.pcap
 ./sonda -f ../trazas/casos_clasificacion.pcap -t           # texto legible
 ./sonda -f ../trazas/casos_ipv6.pcap | jq -c '{server_name, pq_status, server_status}'

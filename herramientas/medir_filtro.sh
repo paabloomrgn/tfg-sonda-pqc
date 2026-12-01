@@ -30,7 +30,7 @@ SONDA="$RAIZ/sonda/sonda"
 CSV="$RAIZ/medidas/${NOMBRE}_filtro.csv"
 cd "$RAIZ/sonda"
 
-[ -x "$SONDA" ] || { echo "Compila antes la sonda (cd sonda && gcc ... -o sonda sonda.c -lpcap)"; exit 1; }
+[ -x "$SONDA" ] || { echo "Compila antes la sonda (cd sonda && gcc ... -o sonda sonda.c -lpcap -lcrypto)"; exit 1; }
 CABECERA="modo,filtro,puertos,rep,paquetes_sonda,tiempo_s,cpu_s,recibidos,descartados,enviados"
 if [ "$FICHERO" = 1 ] || [ ! -f "$CSV" ]; then
     echo "$CABECERA" > "$CSV"

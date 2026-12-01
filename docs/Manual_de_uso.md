@@ -9,12 +9,12 @@ La sonda lee tráfico de red (de un fichero de captura o de una interfaz en vivo
 
 ## 1. Instalación
 
-Necesita Linux (o WSL en Windows), un compilador de C y libpcap.
+Necesita Linux (o WSL en Windows), un compilador de C, libpcap y OpenSSL (libcrypto, para descifrar los Initial de QUIC).
 
 ```bash
-sudo apt install -y build-essential libpcap-dev jq
+sudo apt install -y build-essential libpcap-dev libssl-dev jq
 cd sonda
-gcc -Wall -Wextra -std=gnu11 -O2 -o sonda sonda.c -lpcap
+gcc -Wall -Wextra -std=gnu11 -O2 -o sonda sonda.c -lpcap -lcrypto
 ```
 
 `jq` no es necesario para la sonda; sirve para consultar su salida JSON.
@@ -45,6 +45,7 @@ sudo ./sonda -i eth0 -o vivo.ndjson           # en vivo (Ctrl+C para parar)
 | `-g fichero` | Tabla de algoritmos | `grupos_pqc.csv` |
 | `-o fichero` | Escribe la salida en un fichero en lugar de en pantalla | pantalla |
 | `-t` | Salida en texto legible en lugar de JSON | JSON |
+| `-Q` | No analizar QUIC (solo TCP) | QUIC activado |
 | `-F bpf` / `-F codigo` | Dónde se filtran los puertos (ver abajo) | `bpf` con `-i`, `codigo` con `-f` |
 | `-v` | Una línea por cada segmento TCP analizado (depuración) | — |
 | `-h` | Muestra la ayuda | — |
@@ -84,6 +85,19 @@ La salida es la misma en los dos casos. El filtro BPF deja pasar también los pa
 
 Para comparar los dos modos: `herramientas/medir_filtro.sh traza.pcap nombre` (fichero y en vivo con `tcpreplay`, ver el script).
 
+### QUIC (HTTP/3)
+
+Por defecto, la sonda analiza también **QUIC** (UDP) en los mismos puertos que `-p`. Con `-Q` se desactiva.
+
+En QUIC el handshake es el mismo TLS 1.3, pero va en tramas CRYPTO dentro de paquetes **Initial cifrados**. La clave no es secreta: se calcula a partir del *Destination Connection ID* del primer Initial del cliente (RFC 9001, 5.2). La sonda:
+
+1. Calcula las claves con HKDF-SHA256 a partir del DCID (sal de la versión 1 o 2).
+2. Quita la protección de cabecera (AES-ECB sobre una muestra del paquete).
+3. Descifra la carga con AES-128-GCM.
+4. Coloca las tramas CRYPTO por su offset (Chrome las reparte y desordena entre dos datagramas) y lee ClientHello y ServerHello completos.
+
+Un `CONNECTION_CLOSE` del servidor con error `0x01XX` es una alerta TLS (`XX`) y se trata igual que un Alert en TCP. Las conexiones salen con `"transport":"quic"`. El resto del tráfico QUIC (cabecera corta) va cifrado con claves de verdad y se ignora.
+
 ### STARTTLS (`-p starttls`)
 
 En estos puertos la conexión empieza en texto plano. El cliente pide pasar a TLS con una orden y, si el servidor acepta, el siguiente byte de cada sentido ya es el ClientHello y el ServerHello de siempre. La sonda sigue el diálogo en claro línea a línea y empieza a leer TLS justo después de la respuesta afirmativa.
@@ -118,7 +132,7 @@ Para capturar:
 sudo tcpdump -i eth0 -s 0 -w captura.pcap 'tcp port 443'
 ```
 
-En Wireshark, con el filtro de captura `tcp port 443 or udp port 443` (la parte UDP solo sirve para medir QUIC, que la sonda no analiza). Ver [`Guia_captura_trafico_real.md`](Guia_captura_trafico_real.md).
+En Wireshark, con el filtro de captura `tcp port 443 or udp port 443` (la parte UDP es QUIC, que la sonda también analiza). Ver [`Guia_captura_trafico_real.md`](Guia_captura_trafico_real.md).
 
 ---
 
@@ -136,7 +150,8 @@ Los campos marcados con ★ tienen el mismo nombre y significado que en TLScensu
 | Campo | Contenido |
 |---|---|
 | `first_seen`, `last_seen` ★ | Primer y último paquete de la conexión (UTC) |
-| `transport`, `ip_version` | `tcp`; 4 o 6 |
+| `transport`, `ip_version` | `tcp` o `quic`; 4 o 6 |
+| `starttls` | Protocolo si la conexión empezó en claro (`smtp`, `imap`, `pop3`, `ftp`, `postgresql`); `null` si no |
 | `client_ip`, `client_port`, `server_ip`, `server_port` ★ | Extremos de la conexión |
 | `service` | Nombre del servicio según el puerto (`https`, `imaps`…) o `null` |
 | `server_name` ★ | Nombre del servidor que pide el cliente (SNI) |
@@ -291,7 +306,7 @@ Si «TCP malformados» o «truncados» no son 0, conviene revisar la captura (sn
 
 ## 10. Limitaciones
 
-- **QUIC (HTTP/3):** va sobre UDP y no se analiza. En navegación con Chrome puede ser un 20 % de los handshakes, casi todos con PQ.
+- **QUIC:** solo versiones 1 y 2 (RFC 9000 y 9369). No se siguen los Retry con cambio de claves más allá del primero, ni conexiones cuyo primer Initial no se haya capturado.
 - **STARTTLS:** solo SMTP, IMAP, POP3, FTP y PostgreSQL, y solo si se ve el SYN.
 - **Conexiones reutilizadas:** si el cliente no abre una conexión nueva, no hay handshake que ver.
 - **Servidor que no responde:** no se puede clasificar (`sin_respuesta`).
