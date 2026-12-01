@@ -1,0 +1,21 @@
+# Los 20 dominios espanoles del barrido del 12/10 y de la bateria del 18/11
+www.google.com
+www.wikipedia.org
+www.amazon.es
+www.elpais.com
+www.caixabank.es
+www.bbva.es
+www.santander.es
+www.ing.es
+www.sabadell.com
+www.uam.es
+www.upm.es
+www.uc3m.es
+www.ucm.es
+www.boe.es
+sede.administracion.gob.es
+www.seg-social.es
+www.renfe.com
+www.correos.es
+www.movistar.es
+www.idealista.com
