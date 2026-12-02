@@ -2363,9 +2363,13 @@ static void analizar_paquete(u_char *user,
      * pendiente y se libera el flujo entero.                              */
     /* BLOQUE 6: el servidor cierra (FIN o RST) despues del ClientHello sin
      * haber mandado ni ServerHello ni Alert. Se clasifica en ese momento.
-     * Si el Alert venia en este mismo segmento, ya se proceso arriba.     */
+     * Si el Alert venia en este mismo segmento, ya se proceso arriba.
+     * Solo es un rechazo si el servidor cierra PRIMERO: si el cliente se
+     * canso de esperar y cerro antes, el FIN del servidor es solo la
+     * respuesta a ese cierre, y la conexion queda "sin_respuesta".       */
     if ((tcp->flags & (TH_FIN | TH_RST)) && !f->terminado && f->dir_cliente >= 0 &&
-        d != f->dir_cliente && f->n_ch > 0 && !f->hay_sh && !f->hay_hrr) {
+        d != f->dir_cliente && f->n_ch > 0 && !f->hay_sh && !f->hay_hrr &&
+        !f->fin_visto[f->dir_cliente]) {
         f->cierre_srv = (tcp->flags & TH_RST) ? 'R' : 'F';
         est.cierres++;
         terminar(f);
