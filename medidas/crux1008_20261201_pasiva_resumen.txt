@@ -1,5 +1,5 @@
 Tabla de grupos: 90 grupos de grupos_pqc.csv
-Leyendo /home/xafexpro2020/tfg/trazas/reales/crux1008_20261201.pcap
+Leyendo ../trazas/reales/crux1008_20261201.pcap
 Filtro de puertos: en el codigo de la sonda
 Tipo de enlace: EN10MB
 
@@ -32,7 +32,7 @@ Tipo de enlace: EN10MB
 -------------------------------------------------------
   Rendimiento (filtro en el codigo)
     paquetes en la sonda ....... 26987
-    tiempo / CPU ............... 0.037 s / 0.037 s
-    velocidad .................. 722103 paquetes/s
+    tiempo / CPU ............... 0.034 s / 0.034 s
+    velocidad .................. 797877 paquetes/s
 -------------------------------------------------------
-RENDIMIENTO filtro=codigo puertos=443 paquetes=26987 tiempo_s=0.037373 cpu_s=0.037373 recibidos=0 descartados=0
+RENDIMIENTO filtro=codigo puertos=443 paquetes=26987 tiempo_s=0.033824 cpu_s=0.033682 recibidos=0 descartados=0

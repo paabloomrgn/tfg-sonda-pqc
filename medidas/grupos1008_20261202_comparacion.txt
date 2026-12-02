@@ -1,0 +1,23 @@
+Dominios: 1008   pruebas (dominio x grupo): 4032
+Coinciden: 4029/4032 (99.9 %)
+
+Roberto \ sonda       Supported  Not supported  Sin respuesta       No vista
+Supported                    35              0              0              0
+Not supported                 0           3544              0              3
+Error                         0              0            441              9
+
+Por que falla cada 'Not supported' (segun la sonda pasiva):
+   2971  Alert handshake_failure
+    301  Alert protocol_version
+    116  cierre rst
+     81  Alert close_notify
+     75  cierre fin
+
+Dominios con algun grupo PQ (segun Roberto): 35/1008 (3.5 %)
+
+Discrepancias (3):
+  aplicaciones.aragon.es              MLKEM1024            Roberto: Not supported   sonda: No vista ()
+  aplicaciones.aragon.es              MLKEM768             Roberto: Not supported   sonda: No vista ()
+  aplicaciones.aragon.es              SecP384r1MLKEM1024   Roberto: Not supported   sonda: No vista ()
+
+Discrepancias guardadas en ../medidas/grupos1008_20261202_discrepancias.csv

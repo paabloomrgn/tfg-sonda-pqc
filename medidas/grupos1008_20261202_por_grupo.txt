@@ -1,0 +1,5 @@
+Dominios que aceptan cada grupo:
+  SecP384r1MLKEM1024      5 de 1008
+  MLKEM512                0 de 1008
+  MLKEM768                0 de 1008
+  MLKEM1024              30 de 1008

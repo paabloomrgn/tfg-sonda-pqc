@@ -15,4 +15,4 @@ Por que falla cada 'Not supported' (segun la sonda pasiva):
 
 Dominios con algun grupo PQ (segun Roberto): 695/1008 (68.9 %)
 
-Discrepancias guardadas en /home/xafexpro2020/tfg/medidas/crux1008_20261201_discrepancias.csv
+Discrepancias guardadas en ../medidas/crux1008_20261201_discrepancias.csv

@@ -1,0 +1,39 @@
+Tabla de grupos: 90 grupos de grupos_pqc.csv
+Leyendo ../trazas/reales/grupos1008_20261202.pcap
+Filtro de puertos: en el codigo de la sonda
+Tipo de enlace: EN10MB
+
+--- Resumen -------------------------------------------
+  Paquetes procesados .......... 42543
+    con etiqueta VLAN .......... 0
+    truncados / malformados .... 0
+    no IP ...................... 0   (ARP: 0)
+    IPv4 ....................... 42543
+    IPv6 ....................... 0
+      fragmentos descartados ... 0
+      TCP ...................... 42543
+      UDP ...................... 0
+      otros protocolos ......... 0
+  TCP puertos 443
+    segmentos .................. 42543
+      con datos ................ 8119  (6411972 bytes)
+      inicio de registro TLS ... 4094
+    TCP malformados ............ 0
+  Reensamblado
+    flujos ..................... 4024  (cerrados por FIN/RST: 4016)
+    expulsados por inactividad . 3  (mas de 120 s sin paquetes)
+    segmentos desordenados ..... 1
+    retransmisiones ............ 124
+    registros TLS completos .... 7408
+  Clasificacion (4020 conexiones TLS, 1350 servidores)
+    conexiones   segura 35 | insegura 0 | rechazada 3544 | incompleta 0 | sin respuesta 441
+    clientes     inseguro 0 | potencialmente inseguro 0 | seguro 4020
+    servidores   inseguro 3544 | indeterminado 441 | soporta PQ 35 | fuerza PQ 0  (por conexion)
+    sin ServerHello: Alert 3353 | cierre 191
+-------------------------------------------------------
+  Rendimiento (filtro en el codigo)
+    paquetes en la sonda ....... 42543
+    tiempo / CPU ............... 0.041 s / 0.041 s
+    velocidad .................. 1038366 paquetes/s
+-------------------------------------------------------
+RENDIMIENTO filtro=codigo puertos=443 paquetes=42543 tiempo_s=0.040971 cpu_s=0.040838 recibidos=0 descartados=0
