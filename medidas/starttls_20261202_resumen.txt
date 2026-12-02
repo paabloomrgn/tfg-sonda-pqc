@@ -1,0 +1,38 @@
+Tabla de grupos: 90 grupos de grupos_pqc.csv
+Leyendo ../trazas/reales/starttls_20261202.pcap
+Filtro de puertos: en el codigo de la sonda
+Tipo de enlace: EN10MB
+
+--- Resumen -------------------------------------------
+  Paquetes procesados .......... 110
+    con etiqueta VLAN .......... 0
+    truncados / malformados .... 0
+    no IP ...................... 0   (ARP: 0)
+    IPv4 ....................... 110
+    IPv6 ....................... 0
+      fragmentos descartados ... 0
+      TCP ...................... 110
+      UDP ...................... 0
+      otros protocolos ......... 0
+  TCP puertos starttls
+    segmentos .................. 110
+      con datos ................ 60  (32927 bytes)
+      inicio de registro TLS ... 13
+    TCP malformados ............ 0
+  Reensamblado
+    flujos ..................... 5  (cerrados por FIN/RST: 5)
+    STARTTLS ................... 5 en claro: 5 pasan a TLS | 0 rechazados | 0 sin STARTTLS
+    segmentos desordenados ..... 0
+    retransmisiones ............ 0
+    registros TLS completos .... 22
+  Clasificacion (5 conexiones TLS, 5 servidores)
+    conexiones   segura 2 | insegura 3 | rechazada 0 | incompleta 0 | sin respuesta 0
+    clientes     inseguro 0 | potencialmente inseguro 5 | seguro 0
+    servidores   inseguro 3 | indeterminado 0 | soporta PQ 2 | fuerza PQ 0  (por conexion)
+-------------------------------------------------------
+  Rendimiento (filtro en el codigo)
+    paquetes en la sonda ....... 110
+    tiempo / CPU ............... 0.001 s / 0.000 s
+    velocidad .................. 195347 paquetes/s
+-------------------------------------------------------
+RENDIMIENTO filtro=codigo puertos=starttls paquetes=110 tiempo_s=0.000563 cpu_s=0.000361 recibidos=0 descartados=0

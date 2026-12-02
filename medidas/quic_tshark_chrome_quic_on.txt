@@ -1,0 +1,3 @@
+Conexiones QUIC: tshark 64, sonda 64
+Coinciden (SNI y grupo elegido): 64/64
+  de ellas: con PQ 63, clasico 1, sin ServerHello 0
