@@ -80,7 +80,7 @@ sudo ./sonda -i eth0                                      # en vivo
 | 18/11/2026 | `Bateria_activa_y_sonda_pasiva.pdf` | Batería activa (variantes A/B/C) frente a la sonda pasiva en 20 dominios |
 | 18/11/2026 | `Otros_puertos_TLS.pdf` | Varios puertos (`-p tls`, `-p all`); PQ en correo y DNS sobre TLS |
 | 18/11/2026 | `Sonda_Roberto_frente_a_pasiva.pdf` | La `sonda.py` de Roberto frente a la sonda pasiva: 40/40 conexiones |
-| 02/12/2026 | `Bateria_CrUX_y_filtro_BPF.pdf` | Batería CrUX de 1008 dominios (2016/2016 con Roberto) y filtro BPF frente a filtro en el código |
+| 02/12/2026 | `Bateria_CrUX_y_filtro_BPF.pdf` | Batería CrUX de 1008 dominios (2016/2016 con Roberto; otros 4 grupos PQ: 4029/4032) y filtro BPF frente a filtro en el código |
 | 02/12/2026 | `STARTTLS_y_QUIC.pdf` | STARTTLS (SMTP, IMAP, POP3, FTP, PostgreSQL) y QUIC (descifrado de los Initial) en la sonda, validados con tráfico real |
 | — | `Manual_de_uso.md` | Manual de uso de la sonda |
 | — | `Guia_captura_trafico_real.md` | Cómo capturar tráfico real |
