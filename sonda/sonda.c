@@ -378,7 +378,7 @@ static struct {
     uint64_t flujos_expulsados; /* BLOQUE 7: liberados por inactividad          */
     uint64_t st_flujos, st_tls, st_rechazado, st_sin;   /* BLOQUE 8: STARTTLS */
     uint64_t udp_puerto, q_initial, q_descifrados, q_no_descifrados, q_otra_version,
-             q_flujos, q_cierres, q_tramas_raras;       /* BLOQUE 9: QUIC     */
+             q_flujos, q_cierres, q_tramas_raras, q_sin_ch;   /* BLOQUE 9: QUIC */
     uint64_t desordenados;      /* llegan antes que un hueco anterior        */
     uint64_t retransmisiones;   /* no aportan ningun byte nuevo              */
     uint64_t registros_completos;
@@ -627,6 +627,9 @@ static void cerrar_flujo(struct flujo *f)
 {
     if (!f->terminado) informe(f);     /* ClientHello sin respuesta, o TLS 1.2 sin SKE */
     if (f->st_proto && f->st_estado < ST_TLS) est.st_sin++;   /* BLOQUE 8: acabo en claro */
+    /* BLOQUE 9: QUIC con el ClientHello a medias (p. ej. Chrome abandona
+     * la conexion QUIC porque gano TCP y no manda el resto)              */
+    if (f->quic && f->n_ch == 0) est.q_sin_ch++;
     uint32_t h = hash_flujo(f->ipv, f->ip_a, f->ip_b, f->puerto_a, f->puerto_b);
     for (struct flujo **pp = &tabla[h]; *pp; pp = &(*pp)->sig)
         if (*pp == f) { *pp = f->sig; break; }
@@ -2405,8 +2408,8 @@ static void imprimir_resumen(void)
     if (est.udp_puerto)                                  /* BLOQUE 9 */
         fprintf(o, "  QUIC (UDP de los puertos) .... %" PRIu64 " datagramas\n"
                    "    paquetes Initial ........... %" PRIu64 "  (descifrados %" PRIu64 ", no %" PRIu64 ")\n"
-                   "    conexiones QUIC ............ %" PRIu64 "%s\n",
-                est.udp_puerto, est.q_initial, est.q_descifrados, est.q_no_descifrados, est.q_flujos,
+                   "    conexiones QUIC ............ %" PRIu64 "  (sin ClientHello completo: %" PRIu64 ")%s\n",
+                est.udp_puerto, est.q_initial, est.q_descifrados, est.q_no_descifrados, est.q_flujos, est.q_sin_ch,
                 est.q_otra_version ? "  (hay versiones de QUIC no soportadas)" : "");
     if (est.st_flujos)                                   /* BLOQUE 8 */
         fprintf(o, "    STARTTLS ................... %" PRIu64 " en claro: %" PRIu64 " pasan a TLS | %" PRIu64
