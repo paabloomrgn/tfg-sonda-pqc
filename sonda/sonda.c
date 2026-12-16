@@ -19,8 +19,13 @@
  *           y estado acumulado por servidor.
  * BLOQUE 6: respuestas que no son un ServerHello: Alert del servidor y
  *           cierre de la conexion (FIN o RST) tras el ClientHello.
+ * BLOQUE 7: filtro BPF o en el codigo (-F), expulsion de flujos inactivos.
+ * BLOQUE 8: STARTTLS (SMTP, IMAP, POP3, FTP, PostgreSQL).
+ * BLOQUE 9: QUIC (descifrado de los paquetes Initial, v1 y v2).
+ * BLOQUE 10: resumen final al estilo de TLScensus: contadores de cada caso
+ *           con su significado y su porcentaje (con la base indicada).
  *
- * Compilar:  gcc -Wall -Wextra -std=gnu11 -o sonda sonda.c -lpcap
+ * Compilar:  gcc -Wall -Wextra -std=gnu11 -o sonda sonda.c -lpcap -lcrypto
  * Ejecutar:  ./sonda -f traza.pcap [-p 443] [-g grupos_pqc.csv] [-o salida.ndjson]
  *            ./sonda -f traza.pcap -t          (texto legible en lugar de JSON)
  *            sudo ./sonda -i eth0
@@ -347,6 +352,8 @@ struct veredicto {
 };
 
 static void informe(struct flujo *f);   /* definida en el BLOQUE 4 */
+static void resumen_servidor(const char *estado);   /* BLOQUE 10 */
+static void imprimir_resumen_pq(void);              /* BLOQUE 10 */
 
 static struct flujo *tabla[N_CUBETAS_FLUJOS];
 
@@ -1411,6 +1418,7 @@ static void emitir_servidores(void)
     for (int h = 0; h < N_CUBETAS; h++) {
         for (struct servidor *s = tabla_srv[h]; s; s = s->sig) {
             const char *motivo, *estado = estado_servidor(s, &motivo);
+            resumen_servidor(estado);           /* BLOQUE 10 */
             if (modo_texto) {
                 ip_str(s->ipv, s->ip, ip, sizeof ip);
                 fprintf(salida, "  %s%s%s:%u  %s  (%" PRIu32 " conexiones: %s)\n",
@@ -1459,6 +1467,207 @@ static void liberar_servidores(void)
     }
 }
 
+/* ============ BLOQUE 10: resumen final al estilo de TLScensus ===========
+ * Contadores de cada caso que se imprimen al acabar, cada uno con lo que
+ * significa. Los porcentajes llevan siempre su base al lado: no es lo mismo
+ * "de todas las conexiones" que "de las que tuvieron ServerHello" (sin
+ * respuesta del servidor no se sabe que se habria negociado).            */
+enum { P_TLS = 0, P_STARTTLS, P_QUIC, N_PROTO };
+static const char *NOMBRE_PROTO[N_PROTO] = { "TLS sobre TCP", "STARTTLS", "QUIC" };
+
+/* Los mismos cinco estados que TLScensus (campo pq_status del JSON) */
+enum { E_PQ = 0, E_OFRECIDO, E_ANUNCIADO, E_CLASICO, E_DESCONOCIDO, N_ESTADOS };
+static const char *CODIGO_ESTADO[N_ESTADOS] = {
+    "post_quantum", "offered_not_selected", "advertised_only", "classical", "unknown"
+};
+static const char *TEXTO_ESTADO[N_ESTADOS] = {
+    "se negocio un grupo PQ o hibrido",
+    "el cliente mando clave PQ y el servidor eligio clasico",
+    "el cliente solo anuncio PQ (sin clave) y se negocio clasico",
+    "el cliente no ofrecia PQ: clasico",
+    "sin ServerHello: no se sabe que se negocio"
+};
+
+/* Estado final de cada servidor (tras juntar todas sus conexiones) */
+enum { S_SEGURO = 0, S_POTENCIAL, S_INSEGURO, S_INDETERMINADO, N_ESTADOS_SRV };
+
+#define MAX_RES 64              /* grupos / parejas distintas que se cuentan */
+
+static struct {
+    uint64_t estado[N_ESTADOS];
+    uint64_t proto[N_PROTO], proto_sh[N_PROTO], proto_pq[N_PROTO];
+    uint64_t v13, v12, v_antigua;               /* version negociada          */
+    struct { uint16_t id; uint64_t n; } grupo[MAX_RES];
+    int      n_grupo;
+    uint64_t sin_grupo;                         /* TLS 1.2 con RSA: sin grupo */
+    struct { uint16_t de, a; int8_t hrr; uint64_t n; } rechazo[MAX_RES];
+    int      n_rechazo;
+    uint64_t srv[N_ESTADOS_SRV];                /* servidores distintos       */
+} res;
+
+static void resumen_sumar(const struct flujo *f, const struct veredicto *v)
+{
+    int e = E_DESCONOCIDO;
+    for (int i = 0; i < N_ESTADOS; i++) if (!strcmp(v->pq_status, CODIGO_ESTADO[i])) e = i;
+    res.estado[e]++;
+
+    int p = f->quic ? P_QUIC : f->st_proto ? P_STARTTLS : P_TLS;
+    res.proto[p]++;
+    if (!f->hay_sh) return;                     /* el resto necesita ServerHello */
+    res.proto_sh[p]++;
+    if (e == E_PQ) res.proto_pq[p]++;
+
+    if (f->sh.version == 0x0304) res.v13++;
+    else if (f->sh.version == 0x0303) res.v12++;
+    else res.v_antigua++;
+
+    if (v->hay_grupo) {
+        int i;
+        for (i = 0; i < res.n_grupo; i++) if (res.grupo[i].id == v->grupo) break;
+        if (i == res.n_grupo && res.n_grupo < MAX_RES) res.grupo[res.n_grupo++].id = v->grupo;
+        if (i < res.n_grupo) res.grupo[i].n++;
+    } else res.sin_grupo++;
+
+    /* Oferta PQ rechazada: que clave PQ mando el cliente y que eligio el servidor */
+    if (e == E_OFRECIDO) {
+        uint16_t de = 0;
+        for (int k = 0; k < f->ch[0].n_ks && !de; k++)
+            if (es_pq(f->ch[0].ks_grupo[k])) de = f->ch[0].ks_grupo[k];
+        uint16_t a = v->hay_grupo ? v->grupo : 0;
+        int i;
+        for (i = 0; i < res.n_rechazo; i++)
+            if (res.rechazo[i].de == de && res.rechazo[i].a == a && res.rechazo[i].hrr == f->hay_hrr) break;
+        if (i == res.n_rechazo && res.n_rechazo < MAX_RES) {
+            res.rechazo[i].de = de; res.rechazo[i].a = a; res.rechazo[i].hrr = (int8_t)f->hay_hrr;
+            res.n_rechazo++;
+        }
+        if (i < res.n_rechazo) res.rechazo[i].n++;
+    }
+}
+
+static void resumen_servidor(const char *estado)
+{
+    if (!strcmp(estado, "seguro")) res.srv[S_SEGURO]++;
+    else if (!strcmp(estado, "potencialmente_inseguro")) res.srv[S_POTENCIAL]++;
+    else if (!strcmp(estado, "inseguro")) res.srv[S_INSEGURO]++;
+    else res.srv[S_INDETERMINADO]++;
+}
+
+/* "  12   37.5 %" ; sin base, solo el numero */
+static void cifra(FILE *o, uint64_t n, uint64_t base)
+{
+    if (base) fprintf(o, "%7" PRIu64 "  %5.1f %%", n, 100.0 * n / base);
+    else      fprintf(o, "%7" PRIu64 "         ", n);
+}
+
+static void imprimir_resumen_pq(void)
+{
+    FILE *o = info;
+    char tmp[24], tmp2[24];
+    uint64_t con_sh = est.conexiones - res.estado[E_DESCONOCIDO];
+
+    fprintf(o, "\n=== Resumen PQ (al estilo de TLScensus) ===============================\n");
+    fprintf(o, "Handshakes TLS ....... %" PRIu64 "  (%" PRIu64 " con respuesta del servidor)\n",
+            est.conexiones, con_sh);
+    if (con_sh)
+        fprintf(o, "Preparacion PQ ....... %.1f %% de las negociaciones vistas usaron un grupo PQ o hibrido\n"
+                   "                       (base: las %" PRIu64 " conexiones con ServerHello)\n",
+                100.0 * res.estado[E_PQ] / con_sh, con_sh);
+
+    fprintf(o, "\nESTADO PQ DE LAS CONEXIONES (los de TLScensus; %% sobre las que tienen ServerHello)\n");
+    for (int e = 0; e < N_ESTADOS; e++) {
+        fprintf(o, "  %-22s", CODIGO_ESTADO[e]);
+        cifra(o, res.estado[e], e == E_DESCONOCIDO ? 0 : con_sh);
+        fprintf(o, "  %s\n", TEXTO_ESTADO[e]);
+    }
+
+    fprintf(o, "\nCONEXIONES (clasificacion de la sonda; %% sobre todas)\n");
+    const struct { const char *n; uint64_t v; const char *t; } con[] = {
+        { "segura",        est.con_segura,        "se negocio PQ o hibrido" },
+        { "insegura",      est.con_insegura,      "se negocio un grupo clasico (o TLS <= 1.2)" },
+        { "rechazada",     est.con_rechazada,     "el servidor mando un Alert o cerro tras el ClientHello" },
+        { "incompleta",    est.con_incompleta,    "solo HelloRetryRequest: el cliente no siguio" },
+        { "sin_respuesta", est.con_sin_respuesta, "no se vio la respuesta del servidor" },
+    };
+    for (size_t i = 0; i < sizeof con / sizeof con[0]; i++) {
+        fprintf(o, "  %-22s", con[i].n);
+        cifra(o, con[i].v, est.conexiones);
+        fprintf(o, "  %s\n", con[i].t);
+    }
+
+    fprintf(o, "\nPOR PROTOCOLO            conexiones   con ServerHello   PQ (sobre las de ServerHello)\n");
+    for (int p = 0; p < N_PROTO; p++) {
+        if (!res.proto[p]) continue;
+        fprintf(o, "  %-22s%8" PRIu64 "%14" PRIu64 "%13" PRIu64, NOMBRE_PROTO[p],
+                res.proto[p], res.proto_sh[p], res.proto_pq[p]);
+        if (res.proto_sh[p]) fprintf(o, "  (%.1f %%)", 100.0 * res.proto_pq[p] / res.proto_sh[p]);
+        fputc('\n', o);
+    }
+
+    if (con_sh) {
+        fprintf(o, "\nVERSION NEGOCIADA (%% sobre las que tienen ServerHello)\n");
+        fprintf(o, "  %-22s", "TLS 1.3"); cifra(o, res.v13, con_sh);
+        fprintf(o, "  la unica con grupos PQ\n");
+        fprintf(o, "  %-22s", "TLS 1.2"); cifra(o, res.v12, con_sh);
+        fprintf(o, "  sin PQ posible\n");
+        if (res.v_antigua) {
+            fprintf(o, "  %-22s", "TLS 1.1 o anterior"); cifra(o, res.v_antigua, con_sh);
+            fprintf(o, "  obsoleta (RFC 8996)\n");
+        }
+
+        /* Grupos de mas a menos usados (insercion: son pocos) */
+        for (int i = 1; i < res.n_grupo; i++)
+            for (int j = i; j > 0 && res.grupo[j].n > res.grupo[j - 1].n; j--) {
+                __typeof__(res.grupo[0]) t = res.grupo[j];
+                res.grupo[j] = res.grupo[j - 1]; res.grupo[j - 1] = t;
+            }
+        fprintf(o, "\nGRUPOS NEGOCIADOS (%% sobre las que tienen ServerHello)\n");
+        for (int i = 0; i < res.n_grupo; i++) {
+            fprintf(o, "  %-22s", nombre_grupo(res.grupo[i].id, tmp, sizeof tmp));
+            cifra(o, res.grupo[i].n, con_sh);
+            fprintf(o, "  %s\n", texto_de_clase(clase_grupo(res.grupo[i].id)));
+        }
+        if (res.sin_grupo) {
+            fprintf(o, "  %-22s", "(ninguno)"); cifra(o, res.sin_grupo, con_sh);
+            fprintf(o, "  TLS 1.2 con intercambio RSA o DHE: clasico\n");
+        }
+    }
+
+    if (res.n_rechazo) {
+        fprintf(o, "\nOFERTAS PQ RECHAZADAS POR EL SERVIDOR (%" PRIu64 ")\n", res.estado[E_OFRECIDO]);
+        for (int i = 0; i < res.n_rechazo; i++)
+            fprintf(o, "  %s -> %s%s  x%" PRIu64 "\n",
+                    res.rechazo[i].de ? nombre_grupo(res.rechazo[i].de, tmp, sizeof tmp) : "?",
+                    res.rechazo[i].a ? nombre_grupo(res.rechazo[i].a, tmp2, sizeof tmp2) : "sin grupo (TLS 1.2)",
+                    res.rechazo[i].hrr ? "  (con HelloRetryRequest)" : "", res.rechazo[i].n);
+    }
+
+    fprintf(o, "\nCLIENTES (por conexion; %% sobre todas)\n");
+    fprintf(o, "  %-22s", "seguro"); cifra(o, est.cli_seguro, est.conexiones);
+    fprintf(o, "  solo ofrece grupos PQ\n");
+    fprintf(o, "  %-22s", "potencialm. inseguro"); cifra(o, est.cli_potencial, est.conexiones);
+    fprintf(o, "  ofrece PQ, pero tambien acepta clasico\n");
+    fprintf(o, "  %-22s", "inseguro"); cifra(o, est.cli_inseguro, est.conexiones);
+    fprintf(o, "  no ofrece PQ\n");
+
+    fprintf(o, "\nSERVIDORES (%" PRIu64 " distintos, IP + puerto, juntando todas sus conexiones)\n", est.servidores);
+    const char *ns[N_ESTADOS_SRV] = { "seguro", "potencialm. inseguro", "inseguro", "indeterminado" };
+    const char *ts[N_ESTADOS_SRV] = {
+        "solo se le ha visto negociar PQ",
+        "elige PQ, pero tambien acepta clasico",
+        "eligio clasico teniendo PQ a mano, o rechaza a quien solo ofrece PQ",
+        "nadie le ofrecio PQ de forma que pudiera elegirlo, o no respondio"
+    };
+    for (int s = 0; s < N_ESTADOS_SRV; s++) {
+        fprintf(o, "  %-22s", ns[s]); cifra(o, res.srv[s], est.servidores);
+        fprintf(o, "  %s\n", ts[s]);
+    }
+    fprintf(o, "  (por conexion: soporta PQ %" PRIu64 " | fuerza PQ con HRR %" PRIu64
+            " | inseguro %" PRIu64 " | indeterminado %" PRIu64 ")\n",
+            est.srv_soporta_pq, est.srv_fuerza_pq, est.srv_inseguro, est.srv_indeterminado);
+    fprintf(o, "=======================================================================\n");
+}
+
 /* ======================= informe de una conexion ======================= */
 
 static void informe(struct flujo *f)
@@ -1495,6 +1704,7 @@ static void informe(struct flujo *f)
     else if (!strcmp(v.servidor, "fuerza_pq")) est.srv_fuerza_pq++;
     else if (!strcmp(v.servidor, "soporta_pq")) est.srv_soporta_pq++;
     else est.srv_indeterminado++;
+    resumen_sumar(f, &v);                       /* BLOQUE 10 */
 
     if (modo_texto) texto_conexion(f, &v, ipc, pc, ips, ps);
     else            j_conexion(f, &v, ipc, pc, ips, ps);
@@ -2426,16 +2636,8 @@ static void imprimir_resumen(void)
     fprintf(o, "    registros TLS completos .... %" PRIu64 "\n", est.registros_completos);
     if (est.sin_memoria)
         fprintf(o, "    SIN MEMORIA ................ %" PRIu64 "\n", est.sin_memoria);
-    fprintf(o, "  Clasificacion (%" PRIu64 " conexiones TLS, %" PRIu64 " servidores)\n",
-            est.conexiones, est.servidores);
-    fprintf(o, "    conexiones   segura %" PRIu64 " | insegura %" PRIu64 " | rechazada %" PRIu64
-            " | incompleta %" PRIu64 " | sin respuesta %" PRIu64 "\n",
-            est.con_segura, est.con_insegura, est.con_rechazada, est.con_incompleta, est.con_sin_respuesta);
-    fprintf(o, "    clientes     inseguro %" PRIu64 " | potencialmente inseguro %" PRIu64 " | seguro %" PRIu64 "\n",
-            est.cli_inseguro, est.cli_potencial, est.cli_seguro);
-    fprintf(o, "    servidores   inseguro %" PRIu64 " | indeterminado %" PRIu64
-            " | soporta PQ %" PRIu64 " | fuerza PQ %" PRIu64 "  (por conexion)\n",
-            est.srv_inseguro, est.srv_indeterminado, est.srv_soporta_pq, est.srv_fuerza_pq);
+    /* La clasificacion (conexiones, clientes, servidores) va en el resumen
+     * PQ del BLOQUE 10, que se imprime al final de este.                  */
     if (est.tls_malformados)
         fprintf(o, "    mensajes TLS malformados ... %" PRIu64 "\n", est.tls_malformados);
     if (est.hs_partidos)
@@ -2586,7 +2788,7 @@ int main(int argc, char **argv)
     double cpu = (double)(clock() - c0) / CLOCKS_PER_SEC;
     struct pcap_stat ps = {0};
     int hay_stats = interfaz && pcap_stats(descr, &ps) == 0;
-    emitir_servidores();
+    emitir_servidores();       /* antes del resumen: cuenta el estado final de cada servidor */
     imprimir_resumen();
     fprintf(info, "  Rendimiento (filtro %s)\n", filtro_bpf ? "BPF" : "en el codigo");
     fprintf(info, "    paquetes en la sonda ....... %" PRIu64 "\n", est.total);
@@ -2597,6 +2799,7 @@ int main(int argc, char **argv)
         fprintf(info, "    recibidos / descartados .... %u / %u  (descartados por el nucleo)\n",
                 ps.ps_recv, ps.ps_drop);
     fprintf(info, "-------------------------------------------------------\n");
+    imprimir_resumen_pq();     /* BLOQUE 10: lo ultimo, para que quede a la vista */
     /* Linea para scripts (herramientas/medir_filtro.sh) */
     fprintf(stderr, "RENDIMIENTO filtro=%s puertos=%s paquetes=%" PRIu64
             " tiempo_s=%.6f cpu_s=%.6f recibidos=%u descartados=%u\n",
