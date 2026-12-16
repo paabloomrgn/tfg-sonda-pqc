@@ -1,0 +1,16 @@
+# python3 herramientas/comparar_starttls_tshark.py trazas/casos_starttls.pcap   (2026-12-17, TShark (Wireshark) 4.2.2 (Git v4.2.2 packaged as 4.2.2-1.1build3).)
+# La 8a conexion de la traza (SMTP que nunca pide TLS) no tiene orden ni TLS: ninguna de las dos herramientas la lista
+
+servidor  orden (tshark)  sonda: grupo       HRR  tshark: grupo      HRR  coincide
+      21  ftp             X25519MLKEM768     no   X25519MLKEM768     no   SI
+      25  smtp            sin TLS            no   sin TLS            no   SI
+      25  smtp            x25519             no   x25519             no   SI
+     110  pop             x25519             no   x25519             no   SI
+     143  imap            X25519MLKEM768     no   X25519MLKEM768     no   SI
+     587  smtp            X25519MLKEM768     no   X25519MLKEM768     no   SI
+    5432  pgsql           X25519MLKEM768     no   X25519MLKEM768     no   SI
+
+Coinciden 7/7 conexiones
+
+# Resumen de la sonda:
+    STARTTLS ................... 8 en claro: 6 pasan a TLS | 1 rechazados | 1 sin STARTTLS
