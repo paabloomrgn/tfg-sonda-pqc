@@ -1,0 +1,20 @@
+# python3 herramientas/comprobar_resumen.py trazas/*.pcap   (2026-12-17, sonda con BLOQUE 10)
+# Cada contador del Resumen PQ comparado con contar a mano las lineas del JSON de la misma ejecucion (28 comprobaciones por traza)
+
+traza                            conexiones servidores  comprobaciones
+casos_clasificacion.pcap                  7          7       28/28  OK
+casos_ipv6.pcap                           7          7       28/28  OK
+casos_puertos.pcap                        6          6       28/28  OK
+casos_quic.pcap                           7          7       28/28  OK
+casos_rechazo.pcap                        8          8       28/28  OK
+casos_starttls.pcap                       6          6       28/28  OK
+clienthello_pqc.pcap                      1          1       28/28  OK
+openssl30_hrr_tls12_p4433.pcap            4          1       28/28  OK
+openssl35_mlkem_p4433.pcap                7          1       28/28  OK
+reensamblado_desordenado.pcap             1          1       28/28  OK
+
+Total: 280/280 comprobaciones iguales entre el resumen y el JSON
+
+# Control: una sonda con un contador roto a proposito (res.proto[p] += 2) se detecta:
+Total: 27/28 comprobaciones iguales entre el resumen y el JSON
+  DISTINTO en casos_starttls.pcap: protocolo starttls: resumen=(12, 6, 4) json=(6, 6, 4)

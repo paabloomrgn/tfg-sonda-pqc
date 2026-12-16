@@ -1,0 +1,175 @@
+################ ./sonda -f ../trazas/casos_clasificacion.pcap -p all -o /dev/null
+=== Resumen PQ (al estilo de TLScensus) ===============================
+Handshakes TLS ....... 7  (7 con respuesta del servidor)
+Preparacion PQ ....... 28.6 % de las negociaciones vistas usaron un grupo PQ o hibrido
+                       (base: las 7 conexiones con ServerHello)
+
+ESTADO PQ DE LAS CONEXIONES (los de TLScensus; % sobre las que tienen ServerHello)
+  post_quantum                2   28.6 %  se negocio un grupo PQ o hibrido
+  offered_not_selected        3   42.9 %  el cliente mando clave PQ y el servidor eligio clasico
+  advertised_only             1   14.3 %  el cliente solo anuncio PQ (sin clave) y se negocio clasico
+  classical                   1   14.3 %  el cliente no ofrecia PQ: clasico
+  unknown                     0           sin ServerHello: no se sabe que se negocio
+
+CONEXIONES (clasificacion de la sonda; % sobre todas)
+  segura                      2   28.6 %  se negocio PQ o hibrido
+  insegura                    5   71.4 %  se negocio un grupo clasico (o TLS <= 1.2)
+  rechazada                   0    0.0 %  el servidor mando un Alert o cerro tras el ClientHello
+  incompleta                  0    0.0 %  solo HelloRetryRequest: el cliente no siguio
+  sin_respuesta               0    0.0 %  no se vio la respuesta del servidor
+
+POR PROTOCOLO            conexiones   con ServerHello   PQ (sobre las de ServerHello)
+  TLS sobre TCP                7             7            2  (28.6 %)
+
+VERSION NEGOCIADA (% sobre las que tienen ServerHello)
+  TLS 1.3                     6   85.7 %  la unica con grupos PQ
+  TLS 1.2                     1   14.3 %  sin PQ posible
+
+GRUPOS NEGOCIADOS (% sobre las que tienen ServerHello)
+  x25519                      3   42.9 %  clasico
+  X25519MLKEM768              2   28.6 %  hibrido
+  secp256r1                   2   28.6 %  clasico
+
+OFERTAS PQ RECHAZADAS POR EL SERVIDOR (3)
+  X25519MLKEM768 -> x25519  x1
+  X25519MLKEM768 -> secp256r1  x1
+  X25519MLKEM768 -> secp256r1  (con HelloRetryRequest)  x1
+
+CLIENTES (por conexion; % sobre todas)
+  seguro                      0    0.0 %  solo ofrece grupos PQ
+  potencialm. inseguro        6   85.7 %  ofrece PQ, pero tambien acepta clasico
+  inseguro                    1   14.3 %  no ofrece PQ
+
+SERVIDORES (7 distintos, IP + puerto, juntando todas sus conexiones)
+  seguro                      2   28.6 %  solo se le ha visto negociar PQ
+  potencialm. inseguro        0    0.0 %  elige PQ, pero tambien acepta clasico
+  inseguro                    3   42.9 %  eligio clasico teniendo PQ a mano, o rechaza a quien solo ofrece PQ
+  indeterminado               2   28.6 %  nadie le ofrecio PQ de forma que pudiera elegirlo, o no respondio
+  (por conexion: soporta PQ 1 | fuerza PQ con HRR 1 | inseguro 3 | indeterminado 2)
+=======================================================================
+
+################ ./sonda -f ../trazas/casos_starttls.pcap -p starttls -o /dev/null
+=== Resumen PQ (al estilo de TLScensus) ===============================
+Handshakes TLS ....... 6  (6 con respuesta del servidor)
+Preparacion PQ ....... 66.7 % de las negociaciones vistas usaron un grupo PQ o hibrido
+                       (base: las 6 conexiones con ServerHello)
+
+ESTADO PQ DE LAS CONEXIONES (los de TLScensus; % sobre las que tienen ServerHello)
+  post_quantum                4   66.7 %  se negocio un grupo PQ o hibrido
+  offered_not_selected        2   33.3 %  el cliente mando clave PQ y el servidor eligio clasico
+  advertised_only             0    0.0 %  el cliente solo anuncio PQ (sin clave) y se negocio clasico
+  classical                   0    0.0 %  el cliente no ofrecia PQ: clasico
+  unknown                     0           sin ServerHello: no se sabe que se negocio
+
+CONEXIONES (clasificacion de la sonda; % sobre todas)
+  segura                      4   66.7 %  se negocio PQ o hibrido
+  insegura                    2   33.3 %  se negocio un grupo clasico (o TLS <= 1.2)
+  rechazada                   0    0.0 %  el servidor mando un Alert o cerro tras el ClientHello
+  incompleta                  0    0.0 %  solo HelloRetryRequest: el cliente no siguio
+  sin_respuesta               0    0.0 %  no se vio la respuesta del servidor
+
+POR PROTOCOLO            conexiones   con ServerHello   PQ (sobre las de ServerHello)
+  STARTTLS                     6             6            4  (66.7 %)
+
+VERSION NEGOCIADA (% sobre las que tienen ServerHello)
+  TLS 1.3                     6  100.0 %  la unica con grupos PQ
+  TLS 1.2                     0    0.0 %  sin PQ posible
+
+GRUPOS NEGOCIADOS (% sobre las que tienen ServerHello)
+  X25519MLKEM768              4   66.7 %  hibrido
+  x25519                      2   33.3 %  clasico
+
+OFERTAS PQ RECHAZADAS POR EL SERVIDOR (2)
+  X25519MLKEM768 -> x25519  x2
+
+CLIENTES (por conexion; % sobre todas)
+  seguro                      0    0.0 %  solo ofrece grupos PQ
+  potencialm. inseguro        6  100.0 %  ofrece PQ, pero tambien acepta clasico
+  inseguro                    0    0.0 %  no ofrece PQ
+
+SERVIDORES (6 distintos, IP + puerto, juntando todas sus conexiones)
+  seguro                      4   66.7 %  solo se le ha visto negociar PQ
+  potencialm. inseguro        0    0.0 %  elige PQ, pero tambien acepta clasico
+  inseguro                    2   33.3 %  eligio clasico teniendo PQ a mano, o rechaza a quien solo ofrece PQ
+  indeterminado               0    0.0 %  nadie le ofrecio PQ de forma que pudiera elegirlo, o no respondio
+  (por conexion: soporta PQ 4 | fuerza PQ con HRR 0 | inseguro 2 | indeterminado 0)
+=======================================================================
+
+################ ./sonda -f ../trazas/casos_quic.pcap -p all -o /dev/null
+=== Resumen PQ (al estilo de TLScensus) ===============================
+Handshakes TLS ....... 7  (5 con respuesta del servidor)
+Preparacion PQ ....... 80.0 % de las negociaciones vistas usaron un grupo PQ o hibrido
+                       (base: las 5 conexiones con ServerHello)
+
+ESTADO PQ DE LAS CONEXIONES (los de TLScensus; % sobre las que tienen ServerHello)
+  post_quantum                4   80.0 %  se negocio un grupo PQ o hibrido
+  offered_not_selected        0    0.0 %  el cliente mando clave PQ y el servidor eligio clasico
+  advertised_only             1   20.0 %  el cliente solo anuncio PQ (sin clave) y se negocio clasico
+  classical                   0    0.0 %  el cliente no ofrecia PQ: clasico
+  unknown                     2           sin ServerHello: no se sabe que se negocio
+
+CONEXIONES (clasificacion de la sonda; % sobre todas)
+  segura                      4   57.1 %  se negocio PQ o hibrido
+  insegura                    1   14.3 %  se negocio un grupo clasico (o TLS <= 1.2)
+  rechazada                   1   14.3 %  el servidor mando un Alert o cerro tras el ClientHello
+  incompleta                  0    0.0 %  solo HelloRetryRequest: el cliente no siguio
+  sin_respuesta               1   14.3 %  no se vio la respuesta del servidor
+
+POR PROTOCOLO            conexiones   con ServerHello   PQ (sobre las de ServerHello)
+  QUIC                         7             5            4  (80.0 %)
+
+VERSION NEGOCIADA (% sobre las que tienen ServerHello)
+  TLS 1.3                     5  100.0 %  la unica con grupos PQ
+  TLS 1.2                     0    0.0 %  sin PQ posible
+
+GRUPOS NEGOCIADOS (% sobre las que tienen ServerHello)
+  X25519MLKEM768              4   80.0 %  hibrido
+  x25519                      1   20.0 %  clasico
+
+CLIENTES (por conexion; % sobre todas)
+  seguro                      0    0.0 %  solo ofrece grupos PQ
+  potencialm. inseguro        7  100.0 %  ofrece PQ, pero tambien acepta clasico
+  inseguro                    0    0.0 %  no ofrece PQ
+
+SERVIDORES (7 distintos, IP + puerto, juntando todas sus conexiones)
+  seguro                      4   57.1 %  solo se le ha visto negociar PQ
+  potencialm. inseguro        0    0.0 %  elige PQ, pero tambien acepta clasico
+  inseguro                    0    0.0 %  eligio clasico teniendo PQ a mano, o rechaza a quien solo ofrece PQ
+  indeterminado               3   42.9 %  nadie le ofrecio PQ de forma que pudiera elegirlo, o no respondio
+  (por conexion: soporta PQ 3 | fuerza PQ con HRR 1 | inseguro 0 | indeterminado 3)
+=======================================================================
+
+################ ./sonda -f ../trazas/casos_rechazo.pcap -p all -o /dev/null
+=== Resumen PQ (al estilo de TLScensus) ===============================
+Handshakes TLS ....... 8  (0 con respuesta del servidor)
+
+ESTADO PQ DE LAS CONEXIONES (los de TLScensus; % sobre las que tienen ServerHello)
+  post_quantum                0           se negocio un grupo PQ o hibrido
+  offered_not_selected        0           el cliente mando clave PQ y el servidor eligio clasico
+  advertised_only             0           el cliente solo anuncio PQ (sin clave) y se negocio clasico
+  classical                   0           el cliente no ofrecia PQ: clasico
+  unknown                     8           sin ServerHello: no se sabe que se negocio
+
+CONEXIONES (clasificacion de la sonda; % sobre todas)
+  segura                      0    0.0 %  se negocio PQ o hibrido
+  insegura                    0    0.0 %  se negocio un grupo clasico (o TLS <= 1.2)
+  rechazada                   5   62.5 %  el servidor mando un Alert o cerro tras el ClientHello
+  incompleta                  2   25.0 %  solo HelloRetryRequest: el cliente no siguio
+  sin_respuesta               1   12.5 %  no se vio la respuesta del servidor
+
+POR PROTOCOLO            conexiones   con ServerHello   PQ (sobre las de ServerHello)
+  TLS sobre TCP                8             0            0
+
+CLIENTES (por conexion; % sobre todas)
+  seguro                      4   50.0 %  solo ofrece grupos PQ
+  potencialm. inseguro        4   50.0 %  ofrece PQ, pero tambien acepta clasico
+  inseguro                    0    0.0 %  no ofrece PQ
+
+SERVIDORES (8 distintos, IP + puerto, juntando todas sus conexiones)
+  seguro                      1   12.5 %  solo se le ha visto negociar PQ
+  potencialm. inseguro        0    0.0 %  elige PQ, pero tambien acepta clasico
+  inseguro                    4   50.0 %  eligio clasico teniendo PQ a mano, o rechaza a quien solo ofrece PQ
+  indeterminado               3   37.5 %  nadie le ofrecio PQ de forma que pudiera elegirlo, o no respondio
+  (por conexion: soporta PQ 0 | fuerza PQ con HRR 1 | inseguro 4 | indeterminado 3)
+=======================================================================
+

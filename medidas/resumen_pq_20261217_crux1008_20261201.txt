@@ -1,0 +1,43 @@
+# python3 herramientas/resumen_desde_ndjson.py medidas/crux1008_20261201_pasiva.ndjson   (2026-12-17)
+# Calculado desde el NDJSON guardado (la traza original esta solo en el PC, en trazas/reales/)
+
+Resumen PQ calculado desde crux1008_20261201_pasiva.ndjson
+Handshakes TLS ....... 2012  (814 con respuesta del servidor)
+Preparacion PQ ....... 100.0 % (base: las 814 conexiones con ServerHello; sobre todas: 40.5 %)
+
+ESTADO PQ (% sobre las que tienen ServerHello)
+  post_quantum              814  100.0 %
+  offered_not_selected        0    0.0 %
+  advertised_only             0    0.0 %
+  classical                   0    0.0 %
+  unknown                  1198         
+
+CONEXIONES (% sobre todas)
+  segura                    814   40.5 %
+  insegura                    0    0.0 %
+  rechazada                1196   59.4 %
+  incompleta                  0    0.0 %
+  sin_respuesta               2    0.1 %
+
+POR PROTOCOLO          conexiones  con ServerHello   PQ
+  tls                       2012           814     814  (100.0 % de las de ServerHello; 40.5 % de todas)
+
+VERSION NEGOCIADA (% sobre las que tienen ServerHello)
+  TLS 1.3                   814  100.0 %
+
+GRUPOS NEGOCIADOS (% sobre las que tienen ServerHello)
+  X25519MLKEM768            695   85.4 %
+  SecP256r1MLKEM768         119   14.6 %
+
+OFERTAS PQ RECHAZADAS POR EL SERVIDOR (0)
+
+CLIENTES (por conexion; % sobre todas)
+  seguro                     2012  100.0 %
+  potencialmente_inseguro       0    0.0 %
+  inseguro                      0    0.0 %
+
+SERVIDORES (918 distintos)
+  seguro                      583   63.5 %
+  potencialmente_inseguro       0    0.0 %
+  inseguro                    334   36.4 %
+  indeterminado                 1    0.1 %

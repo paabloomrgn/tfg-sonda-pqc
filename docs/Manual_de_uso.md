@@ -298,7 +298,27 @@ Al terminar (o al pulsar Ctrl+C en vivo), la sonda escribe por la salida de erro
 - **Rendimiento:** filtro usado, paquetes que llegan a la sonda, tiempo y CPU; en vivo, paquetes recibidos y descartados por el núcleo. También en una línea `RENDIMIENTO ...` para scripts.
 
 **Memoria:** un flujo se crea solo al ver un SYN o un segmento que empieza un registro TLS, y se libera con FIN/RST o tras **120 s sin paquetes** (tiempo de la captura; se revisa cada 10 s). Así la sonda puede funcionar en vivo indefinidamente.
-- **Clasificación:** conexiones, clientes y servidores por estado, y cuántas respuestas fueron Alert o cierre.
+
+Detrás, lo último, va el **Resumen PQ al estilo de TLScensus** (BLOQUE 10). Cada línea tiene número, porcentaje y significado, y cada porcentaje dice sobre qué base se calcula:
+
+| Apartado | Qué cuenta | Base del % |
+|---|---|---|
+| Preparación PQ | Conexiones que negociaron un grupo PQ o híbrido | Conexiones con ServerHello |
+| Estado PQ | Los 5 estados de TLScensus (`post_quantum`, `offered_not_selected`, `advertised_only`, `classical`, `unknown`) | Conexiones con ServerHello (`unknown` va sin %) |
+| Conexiones | Clasificación de la sonda: segura, insegura, rechazada, incompleta, sin respuesta | Todas |
+| Por protocolo | TLS sobre TCP, STARTTLS y QUIC: conexiones, con ServerHello y PQ | Las de ServerHello de ese protocolo |
+| Versión negociada | TLS 1.3, 1.2, anteriores | Conexiones con ServerHello |
+| Grupos negociados | Cada grupo elegido por el servidor, de más a menos, con su clase | Conexiones con ServerHello |
+| Ofertas PQ rechazadas | Pareja «clave PQ del cliente → grupo elegido», y si fue con HelloRetryRequest | — |
+| Clientes | Seguro, potencialmente inseguro, inseguro (por conexión) | Todas |
+| Servidores | Estado final de cada servidor distinto (IP + puerto) tras juntar sus conexiones | Servidores distintos |
+
+La base importa: sin ServerHello no se sabe qué se habría negociado, así que esas conexiones no cuentan para el porcentaje PQ.
+
+Herramientas relacionadas:
+- `python3 herramientas/comprobar_resumen.py [-p PUERTOS] trazas/*.pcap`: comprueba que cada contador del resumen es igual a contar a mano las líneas del JSON de la misma ejecución (28 comprobaciones por traza).
+- `python3 herramientas/resumen_desde_ndjson.py medidas/FICHERO.ndjson`: calcula el mismo resumen desde un NDJSON ya guardado (para medidas anteriores al BLOQUE 10).
+- `python3 herramientas/comparar_starttls_tshark.py TRAZA`: compara conexión a conexión la sonda con tshark en una traza con STARTTLS.
 
 Si «TCP malformados» o «truncados» no son 0, conviene revisar la captura (snaplen corto, paquetes cortados).
 
